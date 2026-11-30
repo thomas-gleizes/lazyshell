@@ -152,7 +152,26 @@ restart a session that already failed, and a reload leaves a session that gave u
 </ul>
 <h2>User settings</h2>
 <p>Stored in <code>$XDG_CONFIG_HOME/lazyshell/config.yaml</code> (default <code>~/.config/lazyshell/config.yaml</code>):</p>
-<pre><code>language: en   # en (default) or fr</code></pre>
+<pre><code>language: en   # en (default) or fr
+output:                    # memory limits of session output, defaults shown
+  history_mb: 4            # 1 to 15
+  reader_queue_mb: 8       # 1 to 256
+  scrollback_lines: 5000   # 0 to 100000</code></pre>
+<table>
+<thead><tr><th>Key</th><th>Default</th><th>Description</th><th>Applied</th></tr></thead>
+<tbody>
+<tr><td><code>output.history_mb</code></td><td><code>4</code></td><td>Memory kept by the daemon for the output history of a session, in MiB. Once full, the most recent half is kept. This history is what <code>logs</code> and the TUI show when they connect.</td><td><code>reload</code>, then next start of the session</td></tr>
+<tr><td><code>output.reader_queue_mb</code></td><td><code>8</code></td><td>Output waiting for a reader that falls behind (<code>logs -f</code>, TUI), in MiB per reader.</td><td><code>reload</code>, then next connection of a reader</td></tr>
+<tr><td><code>output.scrollback_lines</code></td><td><code>5000</code></td><td>Lines you can scroll back to in the TUI. Memory grows with lines × columns (about 30 MiB at 5000 × 200).</td><td>next start of the TUI</td></tr>
+</tbody>
+</table>
+<p>A reader that is too slow never slows the process down: once its queue is full, new output is dropped for that
+reader only. <code>logs -f</code> then prints <code>… of output skipped</code> on stderr and goes on; the TUI
+reloads the history once it is back on the live output.</p>
+<p>The daemon reads these settings when it starts and on <code>lazyshell reload</code> (<code>L</code> in the TUI).
+The file is shared by all projects, but a reload only reaches one daemon. If the file is invalid, the reload is
+refused and the daemon keeps its limits. The TUI shows no more lines than the daemon history holds when it
+connects, whatever <code>scrollback_lines</code> says.</p>
 <p>An unknown key or value is an error, so typos are not silently ignored.</p>
 <div class="pager"><a href="getting-started.html">← Getting started</a><a href="tui.html">TUI →</a></div>
 </main>

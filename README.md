@@ -185,7 +185,26 @@ Durations are written `30`, `30s` or `2m`. An unknown key in the block is an err
 
 ```yaml
 language: en   # en (default) or fr
+output:                    # memory limits of session output, defaults shown
+  history_mb: 4            # 1 to 15
+  reader_queue_mb: 8       # 1 to 256
+  scrollback_lines: 5000   # 0 to 100000
 ```
+
+| Key | Default | Description | Applied |
+|---|---|---|---|
+| `output.history_mb` | `4` | Memory kept by the daemon for the output history of a session, in MiB. Once full, the most recent half is kept. This history is what `logs` and the TUI show when they connect. | `reload`, then next start of the session |
+| `output.reader_queue_mb` | `8` | Output waiting for a reader that falls behind (`logs -f`, TUI), in MiB per reader. | `reload`, then next connection of a reader |
+| `output.scrollback_lines` | `5000` | Lines you can scroll back to in the TUI. Memory grows with lines × columns (about 30 MiB at 5000 × 200). | next start of the TUI |
+
+A reader that is too slow never slows the process down: once its queue is full, new output is dropped
+for that reader only. `logs -f` then prints `… of output skipped` on stderr and goes on; the TUI
+reloads the history once it is back on the live output.
+
+The daemon reads these settings when it starts and on `lazyshell reload` (`L` in the TUI). The file
+is shared by all projects, but a reload only reaches one daemon. If the file is invalid, the reload
+is refused and the daemon keeps its limits. The TUI shows no more lines than the daemon history
+holds when it connects, whatever `scrollback_lines` says.
 
 An unknown key or value is an error, so typos are not silently ignored.
 
