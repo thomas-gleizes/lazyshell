@@ -85,6 +85,7 @@ daemon running it just prints a message and exits.
 | `type` | session | `service` (default, long-running) or `task` (runs to completion). |
 | `depends_on` | session | List of session names to start, and wait for, before this one. |
 | `ready` | service | Readiness probe: `command`, plus an optional `timeout` (`30`, `30s`, `2m`; default `60s`). |
+| `restart` | session | Restart the process when it exits: `never` (default), `on-failure`, `always`, or a block of settings; see [Automatic restart](#automatic-restart). |
 
 Environment precedence, lowest to highest: root `env_file` < session `env_file` < session `env`.
 
@@ -131,6 +132,53 @@ Starting a session also starts its dependencies. What it waits for depends on ea
 - Stopping or restarting a dependency does not affect the sessions that depend on it.
 - An unknown name or a dependency cycle is a config error.
 
+### Automatic restart
+
+```yaml
+sessions:
+  - name: api
+    command: pnpm dev
+    restart: on-failure        # short form, default settings
+  - name: worker
+    command: pnpm worker
+    restart:                   # detailed form
+      policy: always
+      max_restarts: 5
+      delay: 2s
+      max_delay: 30s
+      backoff: exponential
+      reset_after: 20s
+```
+
+| Key | Default | Description |
+|---|---|---|
+| `policy` | required in the block | `never`, `on-failure` (exit code other than `0`, including a signal) or `always` (any exit). |
+| `max_restarts` | unlimited | Automatic restarts in a row before giving up, at least `1`: `3` means at most 4 runs. |
+| `delay` | `1s` | Wait before the first restart. |
+| `max_delay` | `60s`, or `delay` if longer | Upper bound of the wait; at least `delay`, not allowed with `backoff: fixed`. |
+| `backoff` | `exponential` | `exponential` doubles the wait at each restart; `fixed` always waits `delay`. |
+| `reset_after` | `10s` | Services only: a run that stayed up that long (counted from the `ready` probe if there is one) starts a new series. |
+
+Durations are written `30`, `30s` or `2m`. An unknown key in the block is an error.
+
+- A `type: task` accepts `on-failure` only. Its count is never reset by the duration of a run.
+- Only the end of the process counts: a probe that times out, or a process that cannot be created,
+  does not restart anything.
+- Stopping a session (`stop`, `kill`, `down`) cancels its restart. `start` or `restart` runs it at
+  once with a fresh count, also when it is started as a dependency of another session.
+- While a restart is pending the state reads `restarting in 4s (#3/5)`. In the TUI list, `↻3` means
+  three automatic restarts in a row led to the current run.
+- After `max_restarts`, the session stays failed (`gave up after 5 restarts`) until you start it.
+- Sessions depending on it are **blocked** while it waits and after it gave up.
+- An automatic restart never starts dependencies: if one is not satisfied, the session waits or is
+  blocked until it is.
+- The last 200 lines of the previous runs stay in the output (colours kept, cursor movements
+  removed), followed by a `[lazyshell]` line. A manual start empties the output.
+  `logs -f` ends with the run it follows.
+- A reload applies `restart` at once. A pending wait keeps its deadline, unless the policy becomes
+  `never`, which cancels it; new settings apply from the next exit. Adding `restart` does not
+  restart a session that already failed, and a reload leaves a session that gave up alone.
+
 ### User settings
 
 `$XDG_CONFIG_HOME/lazyshell/config.yaml` (default `~/.config/lazyshell/config.yaml`):
@@ -172,6 +220,7 @@ Inspect the environment and resource usage of a session, switch between projects
 
 A `~` next to a session means its config changed: restart it to apply the change.
 `◔` marks a session waiting for its dependencies, `✖ blocked` one held back by a failed dependency.
+`↻` marks a pending [automatic restart](#automatic-restart), `↻N` after the state the restarts that led to the current run.
 
 ## Command line
 
@@ -202,8 +251,8 @@ the current directory.
   `/tmp/lazyshell-<uid>/`), in a directory with mode `0700`, so other users cannot reach it.
 - Each session runs in its own pseudo-terminal; the output panel is a terminal emulator, so
   colours and full-screen programs render correctly.
-- With `--auto-exit` (what the TUI uses), the daemon exits on its own once no session is active
-  or waiting for its dependencies, and no client is connected.
+- With `--auto-exit` (what the TUI uses), the daemon exits on its own once no session is active,
+  waiting for its dependencies or for an automatic restart, and no client is connected.
 
 ## License
 

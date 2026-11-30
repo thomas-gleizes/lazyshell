@@ -36,6 +36,7 @@
 <tr><td><code>type</code></td><td>session</td><td><code>service</code> (default, long-running) or <code>task</code> (runs to completion).</td></tr>
 <tr><td><code>depends_on</code></td><td>session</td><td>List of session names to start, and wait for, before this one.</td></tr>
 <tr><td><code>ready</code></td><td>service</td><td>Readiness probe: <code>command</code>, plus an optional <code>timeout</code> (<code>30</code>, <code>30s</code>, <code>2m</code>; default <code>60s</code>).</td></tr>
+<tr><td><code>restart</code></td><td>session</td><td>Restart the process when it exits: <code>never</code> (default), <code>on-failure</code>, <code>always</code>, or a block of settings; see <a href="#restart">Automatic restart</a>.</td></tr>
 </table>
 <h3>Full example</h3>
 <pre><code>shell: /bin/zsh
@@ -107,6 +108,47 @@ it has exited.</li>
 <li>Stopping a waiting or blocked session cancels its start.</li>
 <li>Stopping or restarting a dependency does not affect the sessions that depend on it.</li>
 <li>An unknown name or a dependency cycle is a config error.</li>
+</ul>
+<h2 id="restart">Automatic restart</h2>
+<pre><code>sessions:
+  - name: api
+    command: pnpm dev
+    restart: on-failure        # short form, default settings
+  - name: worker
+    command: pnpm worker
+    restart:                   # detailed form
+      policy: always
+      max_restarts: 5
+      delay: 2s
+      max_delay: 30s
+      backoff: exponential
+      reset_after: 20s</code></pre>
+<table>
+<tr><th>Key</th><th>Default</th><th>Description</th></tr>
+<tr><td><code>policy</code></td><td>required in the block</td><td><code>never</code>, <code>on-failure</code> (exit code other than <code>0</code>, including a signal) or <code>always</code> (any exit).</td></tr>
+<tr><td><code>max_restarts</code></td><td>unlimited</td><td>Automatic restarts in a row before giving up, at least <code>1</code>: <code>3</code> means at most 4 runs.</td></tr>
+<tr><td><code>delay</code></td><td><code>1s</code></td><td>Wait before the first restart.</td></tr>
+<tr><td><code>max_delay</code></td><td><code>60s</code>, or <code>delay</code> if longer</td><td>Upper bound of the wait; at least <code>delay</code>, not allowed with <code>backoff: fixed</code>.</td></tr>
+<tr><td><code>backoff</code></td><td><code>exponential</code></td><td><code>exponential</code> doubles the wait at each restart; <code>fixed</code> always waits <code>delay</code>.</td></tr>
+<tr><td><code>reset_after</code></td><td><code>10s</code></td><td>Services only: a run that stayed up that long (counted from the <code>ready</code> probe if there is one) starts a new series.</td></tr>
+</table>
+<p>Durations are written <code>30</code>, <code>30s</code> or <code>2m</code>. An unknown key in the block is an error.</p>
+<ul>
+<li>A <code>type: task</code> accepts <code>on-failure</code> only. Its count is never reset by the duration of a run.</li>
+<li>Only the end of the process counts: a probe that times out, or a process that cannot be created,
+does not restart anything.</li>
+<li>Stopping a session (<code>stop</code>, <code>kill</code>, <code>down</code>) cancels its restart. <code>start</code> or
+<code>restart</code> runs it at once with a fresh count, also when it is started as a dependency of another session.</li>
+<li>While a restart is pending the state reads <code>restarting in 4s (#3/5)</code>. In the TUI list,
+<code>↻3</code> means three automatic restarts in a row led to the current run.</li>
+<li>After <code>max_restarts</code>, the session stays failed (<code>gave up after 5 restarts</code>) until you start it.</li>
+<li>Sessions depending on it are <strong>blocked</strong> while it waits and after it gave up.</li>
+<li>An automatic restart never starts dependencies: if one is not satisfied, the session waits or is blocked until it is.</li>
+<li>The last 200 lines of the previous runs stay in the output (colours kept, cursor movements removed),
+followed by a <code>[lazyshell]</code> line. A manual start empties the output. <code>logs -f</code> ends with the run it follows.</li>
+<li>A reload applies <code>restart</code> at once. A pending wait keeps its deadline, unless the policy becomes
+<code>never</code>, which cancels it; new settings apply from the next exit. Adding <code>restart</code> does not
+restart a session that already failed, and a reload leaves a session that gave up alone.</li>
 </ul>
 <h2>User settings</h2>
 <p>Stored in <code>$XDG_CONFIG_HOME/lazyshell/config.yaml</code> (default <code>~/.config/lazyshell/config.yaml</code>):</p>
