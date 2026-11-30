@@ -5,19 +5,20 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 
-use super::{Manager, Subscription};
+use super::feed::{self, Item, RecvError};
+use super::{Manager, ReloadReport, Subscription, limits};
 use crate::config::Config;
 use crate::paths;
 use crate::protocol::{
     Request, Response, VERSION, read_handshake, read_message, write_handshake, write_message,
 };
+use crate::settings::{OutputSettings, Settings};
 
 /// Supprime la socket et le fichier de config associé quand le daemon se termine, y compris sur erreur.
 struct SocketGuard(PathBuf);
@@ -57,6 +58,7 @@ pub fn run(
     config_file: &Path,
     socket: &Path,
     auto_exit: bool,
+    output: OutputSettings,
 ) -> Result<()> {
     let _lock = acquire_lock(socket)?;
     let listener = bind(socket)?;
@@ -65,6 +67,8 @@ pub fn run(
         paths::config_record_for(socket),
         config_file.as_os_str().as_encoded_bytes(),
     )?;
+    // Avant le `Manager`, qui lance les sessions `autostart`.
+    limits::replace(output);
     let manager = Arc::new(Mutex::new(Manager::new(config, base)));
     let stop = Arc::new(AtomicBool::new(false));
     let config_file = Arc::new(config_file.to_path_buf());
@@ -238,14 +242,10 @@ fn serve(
                 Ok(vars) => Response::Env(vars),
                 Err(err) => Response::Error(err.to_string()),
             },
-            Request::Reload => {
-                let reloaded = Config::load(config_file)
-                    .and_then(|(config, base)| manager.lock().unwrap().reload(&config, &base));
-                match reloaded {
-                    Ok(report) => Response::Reloaded(report),
-                    Err(err) => Response::Error(format!("{err:#}")),
-                }
-            }
+            Request::Reload => match reload(manager, config_file) {
+                Ok(report) => Response::Reloaded(report),
+                Err(err) => Response::Error(format!("{err:#}")),
+            },
             Request::Shutdown => {
                 manager.lock().unwrap().shutdown();
                 write_message(&mut stream, &Response::Ok)?;
@@ -256,6 +256,26 @@ fn serve(
         write_message(&mut stream, &response)?;
     }
     Ok(())
+}
+
+/// Relit la config du projet et les réglages globaux ; si l'un des deux est refusé,
+/// rien ne change.
+fn reload(manager: &Mutex<Manager>, config_file: &Path) -> Result<ReloadReport> {
+    let output = Settings::load()?.output;
+    let (config, base) = Config::load(config_file)?;
+    let mut manager = manager.lock().unwrap();
+    // Appliquées avant : les sessions ajoutées en `autostart` les prennent déjà.
+    let previous = limits::replace(output);
+    match manager.reload(&config, &base) {
+        Ok(report) => Ok(ReloadReport {
+            limits: previous != output,
+            ..report
+        }),
+        Err(err) => {
+            limits::replace(previous);
+            Err(err)
+        }
+    }
 }
 
 /// Pousse l'historique puis la sortie en direct jusqu'à la fin de l'exécution.
@@ -270,24 +290,49 @@ fn push_stream(mut stream: UnixStream, subscription: Subscription) -> Result<()>
     forward(&mut stream, &subscription.live)
 }
 
-fn forward(stream: &mut UnixStream, live: &Receiver<Vec<u8>>) -> Result<()> {
+fn forward(stream: &mut UnixStream, live: &feed::Receiver) -> Result<()> {
     loop {
-        match live.recv_timeout(Duration::from_secs(1)) {
-            Ok(mut chunk) => {
-                // On regroupe ce qui est déjà arrivé pour limiter le nombre de trames.
-                while chunk.len() < 64 * 1024 {
-                    match live.try_recv() {
-                        Ok(more) => chunk.extend_from_slice(&more),
-                        Err(_) => break,
-                    }
-                }
-                write_message(stream, &Response::Output(chunk))?;
-            }
-            Err(RecvTimeoutError::Timeout) => write_message(stream, &Response::Ping)?,
-            Err(RecvTimeoutError::Disconnected) => {
+        let response = match live.recv_timeout(Duration::from_secs(1)) {
+            Ok(Item::Data(chunk)) => Response::Output(chunk),
+            Ok(Item::Skipped(bytes)) => Response::Skipped { bytes },
+            Err(RecvError::Timeout) => Response::Ping,
+            Err(RecvError::Closed) => {
                 write_message(stream, &Response::StreamEnd)?;
                 return Ok(());
             }
+        };
+        write_message(stream, &response)?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forward_reports_the_loss_in_place_then_ends() {
+        let (mut daemon, mut client) = UnixStream::pair().unwrap();
+        let (tx, rx) = feed::channel(4);
+        tx.send(b"abcd");
+        tx.send(b"perdu");
+        drop(tx);
+        forward(&mut daemon, &rx).unwrap();
+        drop(daemon);
+
+        let mut received = Vec::new();
+        while let Some(response) = read_message::<Response>(&mut client).unwrap() {
+            received.push(response);
         }
+        assert!(
+            matches!(
+                received.as_slice(),
+                [
+                    Response::Output(data),
+                    Response::Skipped { bytes: 5 },
+                    Response::StreamEnd,
+                ] if data == b"abcd"
+            ),
+            "{received:?}"
+        );
     }
 }

@@ -76,6 +76,8 @@ pub struct ReloadReport {
     pub changed: Vec<String>,
     /// Politique de relance modifiée : appliquée tout de suite.
     pub restart: Vec<String>,
+    /// Limites de sortie des réglages globaux modifiées.
+    pub limits: bool,
 }
 
 pub struct Manager {
@@ -354,6 +356,7 @@ impl ReloadReport {
         .into_iter()
         .filter(|(_, names)| !names.is_empty())
         .map(|(label, names)| format!("{label} : {}", names.join(", ")))
+        .chain(self.limits.then(|| i18n::reload_limits().to_string()))
         .collect();
         if parts.is_empty() {
             i18n::reload_no_change().to_string()

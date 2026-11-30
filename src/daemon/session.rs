@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -10,14 +9,14 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 
+use super::feed;
+use super::limits;
 use super::probe::{self, Probe, Readiness};
 use super::schedule::{Cause, Wait};
 use super::usage::{Sampler, Usage};
 use crate::config::{Kind, ReadyConfig, RestartConfig, RestartPolicy, SessionConfig};
 use crate::{i18n, plain};
 
-/// Taille d'historique rejouée à un nouveau client ; le tampon peut monter à 2× avant d'être rogné.
-const RING_CAP: usize = 2 * 1024 * 1024;
 const DEFAULT_SIZE: (u16, u16) = (24, 80);
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 /// Sortie de l'essai précédent reprise après une relance automatique.
@@ -39,25 +38,45 @@ pub enum Status {
 /// Sortie brute d'une exécution : historique rejouable et abonnés au flux en direct.
 struct Output {
     ring: Vec<u8>,
-    subscribers: Vec<Sender<Vec<u8>>>,
+    /// Mémoire maximale de `ring`, fixée au lancement de l'exécution.
+    cap: usize,
+    subscribers: Vec<feed::Sender>,
     /// Le PTY est fermé : plus aucune sortie à venir.
     closed: bool,
 }
 
 impl Output {
     fn push(&mut self, chunk: &[u8]) {
-        self.ring.extend_from_slice(chunk);
-        if self.ring.len() > 2 * RING_CAP {
-            // On rogne sur une fin de ligne pour ne pas rejouer une ligne coupée en deux.
-            let cut = self.ring.len() - RING_CAP;
-            let start = self.ring[cut..]
-                .iter()
-                .position(|&b| b == b'\n')
-                .map_or(cut, |p| cut + p + 1);
-            self.ring.drain(..start);
+        self.record(chunk);
+        self.subscribers.retain(|tx| tx.send(chunk));
+    }
+
+    /// Ajoute à l'historique sans jamais réserver plus de `cap` octets : une fois plein,
+    /// seule la moitié la plus récente est gardée.
+    fn record(&mut self, chunk: &[u8]) {
+        let keep = self.cap / 2;
+        let mut chunk = chunk;
+        if self.ring.len() + chunk.len() > self.cap {
+            if chunk.len() >= keep {
+                self.ring.clear();
+                chunk = &chunk[chunk.len() - keep..];
+            } else {
+                // On rogne sur une fin de ligne pour ne pas rejouer une ligne coupée en deux.
+                let cut = self.ring.len().saturating_sub(keep - chunk.len());
+                let start = self.ring[cut..]
+                    .iter()
+                    .position(|&b| b == b'\n')
+                    .map_or(cut, |p| cut + p + 1);
+                self.ring.drain(..start);
+            }
         }
-        self.subscribers
-            .retain(|tx| tx.send(chunk.to_vec()).is_ok());
+        let needed = self.ring.len() + chunk.len();
+        if needed > self.ring.capacity() {
+            // Doublement comme `Vec`, mais plafonné.
+            let target = (2 * self.ring.capacity()).min(self.cap).max(needed);
+            self.ring.reserve_exact(target - self.ring.len());
+        }
+        self.ring.extend_from_slice(chunk);
     }
 }
 
@@ -66,7 +85,7 @@ pub struct Subscription {
     pub run_id: u64,
     pub replay: Vec<u8>,
     /// Se ferme quand l'exécution est terminée.
-    pub live: Receiver<Vec<u8>>,
+    pub live: feed::Receiver,
 }
 
 /// Une exécution du processus : un nouveau `Run` est créé à chaque démarrage,
@@ -92,7 +111,7 @@ impl Run {
     /// n'est perdu ni rejoué deux fois entre les deux.
     fn subscribe(&self) -> Subscription {
         let mut output = self.output.lock().unwrap();
-        let (tx, live) = mpsc::channel();
+        let (tx, live) = feed::channel(limits::reader_queue_bytes());
         if !output.closed {
             output.subscribers.push(tx);
         }
@@ -430,13 +449,16 @@ impl Session {
 
         let started_at = Instant::now();
         let pid = child.process_id().unwrap_or(0);
+        let mut output = Output {
+            ring: Vec::new(),
+            cap: limits::history_bytes(),
+            subscribers: Vec::new(),
+            closed: false,
+        };
+        output.record(&history);
         let run = Arc::new(Run {
             id: NEXT_RUN_ID.fetch_add(1, Ordering::Relaxed),
-            output: Mutex::new(Output {
-                ring: history,
-                subscribers: Vec::new(),
-                closed: false,
-            }),
+            output: Mutex::new(output),
             status: Mutex::new(Status::Running),
             started_at,
             ended_at: OnceLock::new(),
@@ -629,5 +651,46 @@ pub fn shutdown(sessions: &mut [Session]) {
     let deadline = Instant::now() + STOP_TIMEOUT + Duration::from_secs(1);
     while Instant::now() < deadline && sessions.iter().any(Session::is_active) {
         thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn output(cap: usize) -> Output {
+        Output {
+            ring: Vec::new(),
+            cap,
+            subscribers: Vec::new(),
+            closed: false,
+        }
+    }
+
+    #[test]
+    fn history_never_reserves_more_than_its_cap() {
+        let cap = 100_000;
+        let mut output = output(cap);
+        let mut written = Vec::new();
+        for i in 0..20_000 {
+            let line = format!("ligne {i} {}\n", "x".repeat(i % 70));
+            output.push(line.as_bytes());
+            written.extend_from_slice(line.as_bytes());
+            assert!(output.ring.len() <= cap);
+            assert!(output.ring.capacity() <= cap, "{}", output.ring.capacity());
+        }
+        // La fin de la sortie, à partir d'un début de ligne, et au moins près de la moitié.
+        assert!(written.ends_with(&output.ring));
+        assert!(output.ring.starts_with(b"ligne "));
+        assert!(output.ring.len() > cap / 2 - 200);
+    }
+
+    #[test]
+    fn history_keeps_the_end_of_an_oversized_chunk() {
+        let mut output = output(10);
+        output.push(b"abc");
+        output.push(b"0123456789ABCDEF");
+        assert_eq!(output.ring, b"BCDEF");
+        assert!(output.ring.capacity() <= 10);
     }
 }

@@ -137,13 +137,14 @@ fn main() -> std::process::ExitCode {
 
 fn run() -> Result<()> {
     let args = Args::parse();
-    i18n::init(settings::Settings::load()?.language);
+    let settings = settings::Settings::load()?;
+    i18n::init(settings.language);
     let Some(cli) = args.command else {
         let Some((file, socket)) = open_target(args.path)? else {
             println!("{}", i18n::no_daemon_running());
             return Ok(());
         };
-        return app::run(&file, &socket);
+        return app::run(&file, &socket, settings.output.scrollback_lines as usize);
     };
 
     match cli {
@@ -152,7 +153,7 @@ fn run() -> Result<()> {
             let file = config::Config::resolve_file(&path)?;
             let socket = paths::socket_for(&file)?;
             let (config, base) = config::Config::load(&path)?;
-            daemon::serve(&config, &base, &file, &socket, auto_exit)
+            daemon::serve(&config, &base, &file, &socket, auto_exit, settings.output)
         }
         Cli::Ps { all } => print_ps(all),
         Cli::Kill { path, all } => kill(path, all),
@@ -275,7 +276,19 @@ fn logs(
     let mut out = std::io::stdout().lock();
     let mut first = true;
     // Le premier événement est l'historique ; les suivants sont le direct.
-    while let Some(StreamEvent::Data(data)) = stream.recv() {
+    loop {
+        let data = match stream.recv() {
+            Some(StreamEvent::Data(data)) => data,
+            Some(StreamEvent::Skipped(bytes)) => {
+                // Sur stderr, pour que stdout ne contienne que la sortie de la session. Une
+                // séquence ANSI peut avoir été coupée : le filtre repart de zéro.
+                stripper = plain::Stripper::new();
+                let notice = i18n::output_skipped(&format_bytes(bytes));
+                let _ = writeln!(std::io::stderr(), "\n[lazyshell] {notice}");
+                continue;
+            }
+            Some(StreamEvent::End) | None => break,
+        };
         let text = if raw { data } else { stripper.feed(&data) };
         let text = match (first, lines) {
             (true, Some(n)) => plain::last_lines(&text, n),

@@ -24,13 +24,15 @@ use crate::{i18n, paths, search};
 const COMMAND_HEIGHT: u16 = 3;
 const PAGE_SCROLL: usize = 10;
 const WHEEL_SCROLL: usize = 3;
-const SCROLLBACK_LINES: usize = 5000;
 /// Défilement horizontal (colonnes par appui) quand le soft-wrap est désactivé.
 const HSCROLL_STEP: usize = 8;
 /// Largeur du terminal émulé quand le soft-wrap est désactivé : au-delà, les lignes se replient.
 const NOWRAP_COLS: u16 = 200;
 /// Évents de flux traités par tour de boucle, pour que l'interface reste réactive.
 const EVENTS_PER_TICK: usize = 256;
+/// Délai minimal avant de recharger une sortie dont des morceaux manquent : sous un
+/// déluge continu, la recharger sans pause empêcherait de rien lire.
+const LAG_RELOAD_DELAY: Duration = Duration::from_secs(2);
 /// Intervalle entre deux relevés des autres daemons (connexion + liste de leurs sessions).
 const DAEMON_REFRESH: Duration = Duration::from_secs(2);
 /// Nombre maximal de lignes du panneau des daemons avant qu'il ne défile.
@@ -48,6 +50,9 @@ struct View {
     /// Recherche en cours : texte et ligne (depuis la plus ancienne) du dernier résultat.
     query: Option<String>,
     found_at: Option<usize>,
+    opened_at: Instant,
+    /// Des morceaux de sortie manquent : la vue est à recharger.
+    lagged: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -119,6 +124,8 @@ struct App {
     infos: Vec<SessionInfo>,
     selected: usize,
     view: Option<View>,
+    /// Lignes d'historique du terminal émulé (réglage `output.scrollback_lines`).
+    scrollback_lines: usize,
     tab: Tab,
     /// Daemons connus (dont l'affiché), rafraîchis toutes les `DAEMON_REFRESH`.
     daemons: Vec<DaemonEntry>,
@@ -179,7 +186,7 @@ impl Selection {
     }
 }
 
-pub fn run(config_file: &Path, socket: &Path) -> Result<()> {
+pub fn run(config_file: &Path, socket: &Path, scrollback_lines: usize) -> Result<()> {
     let mut control = Client::connect(socket)?;
     let mut app = App {
         infos: control.list()?,
@@ -194,6 +201,7 @@ pub fn run(config_file: &Path, socket: &Path) -> Result<()> {
         daemons_state: ListState::default(),
         selected: 0,
         view: None,
+        scrollback_lines,
         tab: Tab::Output,
         tab_areas: Vec::new(),
         list_area: Rect::default(),
@@ -445,7 +453,35 @@ impl App {
         for _ in 0..EVENTS_PER_TICK {
             match view.stream.try_recv() {
                 Some(StreamEvent::Data(data)) => view.parser.process(&data),
+                Some(StreamEvent::Skipped(_)) => {
+                    // CAN interrompt une séquence d'échappement coupée par le manque.
+                    view.parser.process(b"\x18\x1b[0m\r\n");
+                    view.lagged = true;
+                }
                 Some(StreamEvent::End) | None => break,
+            }
+        }
+        // Pas pendant qu'on remonte l'historique : la lecture en cours serait perdue.
+        if view.lagged && view.scroll == 0 && view.opened_at.elapsed() >= LAG_RELOAD_DELAY {
+            self.reload_view(size);
+        }
+    }
+
+    /// Rouvre la vue pour repartir de l'historique du daemon, sans perdre la recherche.
+    fn reload_view(&mut self, size: (u16, u16)) {
+        let Some(mut old) = self.view.take() else {
+            return;
+        };
+        self.open_view(&old.session, size);
+        match &mut self.view {
+            Some(view) => {
+                view.query = old.query;
+                self.message = Some(i18n::view_reloaded().into());
+            }
+            // Réouverture refusée (le message dit pourquoi) : on garde l'affichage actuel.
+            None => {
+                old.lagged = false;
+                self.view = Some(old);
             }
         }
     }
@@ -602,11 +638,13 @@ impl App {
                     session: session.to_string(),
                     run_id: stream.run_id,
                     stream,
-                    parser: vt100::Parser::new(size.0, size.1, SCROLLBACK_LINES),
+                    parser: vt100::Parser::new(size.0, size.1, self.scrollback_lines),
                     size,
                     scroll: 0,
                     query: None,
                     found_at: None,
+                    opened_at: Instant::now(),
+                    lagged: false,
                 });
             }
             Err(err) => self.message = Some(format!("{session} : {err}")),

@@ -1,7 +1,8 @@
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 use crate::i18n::Lang;
 
@@ -11,6 +12,59 @@ use crate::i18n::Lang;
 pub struct Settings {
     #[serde(default)]
     pub language: Lang,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub output: OutputSettings,
+}
+
+/// Limites de mémoire de la sortie des sessions (bloc `output`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OutputSettings {
+    /// Daemon : mémoire maximale de l'historique rejouable d'une session, en Mio.
+    pub history_mb: u32,
+    /// Daemon : sortie en attente maximale pour un lecteur en retard, en Mio.
+    pub reader_queue_mb: u32,
+    /// TUI : lignes remontables au-dessus de l'écran.
+    pub scrollback_lines: u32,
+}
+
+impl Default for OutputSettings {
+    fn default() -> Self {
+        OutputSettings {
+            history_mb: 4,
+            reader_queue_mb: 8,
+            scrollback_lines: 5000,
+        }
+    }
+}
+
+/// L'historique part en une seule trame, plafonnée à 16 Mio par le protocole.
+const HISTORY_MB: RangeInclusive<u32> = 1..=15;
+const READER_QUEUE_MB: RangeInclusive<u32> = 1..=256;
+const SCROLLBACK_LINES: RangeInclusive<u32> = 0..=100_000;
+
+impl OutputSettings {
+    fn validate(&self) -> Result<()> {
+        for (key, value, range) in [
+            ("history_mb", self.history_mb, HISTORY_MB),
+            ("reader_queue_mb", self.reader_queue_mb, READER_QUEUE_MB),
+            ("scrollback_lines", self.scrollback_lines, SCROLLBACK_LINES),
+        ] {
+            if !range.contains(&value) {
+                bail!(
+                    "output.{key} : {value} hors limites ({} à {})",
+                    range.start(),
+                    range.end()
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Un bloc dont toutes les clés sont commentées est lu comme `null` : valeurs par défaut.
+fn null_as_default<'de, D: Deserializer<'de>>(deserializer: D) -> Result<OutputSettings, D::Error> {
+    Ok(Option::deserialize(deserializer)?.unwrap_or_default())
 }
 
 impl Settings {
@@ -28,12 +82,17 @@ impl Settings {
                     .with_context(|| format!("lecture impossible : {}", file.display()));
             }
         };
+        Settings::parse(&text).with_context(|| format!("réglages invalides : {}", file.display()))
+    }
+
+    fn parse(text: &str) -> Result<Settings> {
         // Un fichier vide (ou que des commentaires) est valide : serde_yaml le lit comme `null`.
         if text.trim().is_empty() {
             return Ok(Settings::default());
         }
-        serde_yaml::from_str(&text)
-            .with_context(|| format!("réglages invalides : {}", file.display()))
+        let settings: Settings = serde_yaml::from_str(text)?;
+        settings.output.validate()?;
+        Ok(settings)
     }
 }
 
@@ -78,6 +137,58 @@ mod tests {
                 .unwrap()
                 .language,
             Lang::Fr
+        );
+    }
+
+    #[test]
+    fn output_defaults_apply_to_missing_keys() {
+        for text in ["", "language: fr", "output:", "output: {}"] {
+            assert_eq!(
+                Settings::parse(text).unwrap().output,
+                OutputSettings::default(),
+                "{text:?}"
+            );
+        }
+        let output = Settings::parse("output:\n  history_mb: 12\n")
+            .unwrap()
+            .output;
+        assert_eq!(output.history_mb, 12);
+        assert_eq!(output.reader_queue_mb, 8);
+        assert_eq!(output.scrollback_lines, 5000);
+    }
+
+    #[test]
+    fn output_bounds_are_checked() {
+        for ok in [
+            "history_mb: 1",
+            "history_mb: 15",
+            "reader_queue_mb: 256",
+            "scrollback_lines: 0",
+            "scrollback_lines: 100000",
+        ] {
+            assert!(
+                Settings::parse(&format!("output: {{{ok}}}")).is_ok(),
+                "{ok}"
+            );
+        }
+        for bad in [
+            "history_mb: 0",
+            "history_mb: 16",
+            "reader_queue_mb: 0",
+            "reader_queue_mb: 257",
+            "scrollback_lines: 100001",
+            "scrollback_lines: -1",
+            "historique_mb: 4",
+        ] {
+            assert!(
+                Settings::parse(&format!("output: {{{bad}}}")).is_err(),
+                "{bad}"
+            );
+        }
+        let err = Settings::parse("output: {history_mb: 16}").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "output.history_mb : 16 hors limites (1 à 15)"
         );
     }
 

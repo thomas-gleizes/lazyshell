@@ -470,6 +470,24 @@ pub fn reload_restart() -> &'static str {
     )
 }
 
+pub fn reload_limits() -> &'static str {
+    pick_static("limites de sortie modifiées", "output limits changed")
+}
+
+pub fn output_skipped(size: &str) -> String {
+    pick(
+        format!("{size} de sortie ignorés : lecteur trop lent"),
+        format!("{size} of output skipped: reader too slow"),
+    )
+}
+
+pub fn view_reloaded() -> &'static str {
+    pick_static(
+        "sortie rechargée : l'affichage avait pris trop de retard",
+        "output reloaded: the display had fallen too far behind",
+    )
+}
+
 pub fn reload_no_change() -> &'static str {
     pick_static("aucun changement", "no changes")
 }

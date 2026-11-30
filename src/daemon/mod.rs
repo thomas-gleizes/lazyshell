@@ -2,6 +2,8 @@
 //! L'interface (TUI) ne passe que par [`Manager`] ; ce module sera déplacé
 //! derrière une socket dans un processus daemon aux jalons suivants.
 
+mod feed;
+mod limits;
 mod manager;
 mod probe;
 mod schedule;

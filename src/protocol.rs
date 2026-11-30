@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::daemon::{Command, ReloadReport, SessionInfo};
 
-pub const VERSION: u32 = 11;
+pub const VERSION: u32 = 12;
 /// Début de toute connexion, avant le moindre message : sert à reconnaître un client
 /// lazyshell et à comparer les versions, quel que soit le codage des messages.
 const MAGIC: &[u8; 4] = b"LZSH";
@@ -55,6 +55,10 @@ pub enum Response {
         run_id: u64,
     },
     Output(Vec<u8>),
+    /// Le lecteur était trop en retard : `bytes` octets de sortie manquent à cet endroit.
+    Skipped {
+        bytes: u64,
+    },
     /// L'exécution est terminée, plus aucune sortie ne viendra.
     StreamEnd,
     /// Signe de vie sur un flux silencieux (détecte un client parti).

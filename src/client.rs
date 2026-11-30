@@ -12,6 +12,10 @@ use crate::protocol::{
     Request, Response, VERSION, read_handshake, read_message, write_handshake, write_message,
 };
 
+/// Trames reçues d'avance, au plus. Une file pleine suspend la lecture de la socket : le
+/// retard remonte au daemon, seul endroit où de la sortie est abandonnée.
+const STREAM_QUEUE: usize = 16;
+
 pub struct Client {
     stream: UnixStream,
 }
@@ -89,11 +93,12 @@ impl Client {
             other => bail!("réponse inattendue : {other:?}"),
         };
         let mut reader = client.stream.try_clone()?;
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(STREAM_QUEUE);
         thread::spawn(move || {
             loop {
                 let event = match read_message::<Response>(&mut reader) {
                     Ok(Some(Response::Output(data))) => StreamEvent::Data(data),
+                    Ok(Some(Response::Skipped { bytes })) => StreamEvent::Skipped(bytes),
                     Ok(Some(Response::Ping)) => continue,
                     // StreamEnd, connexion fermée ou erreur : la sortie est terminée.
                     _ => StreamEvent::End,
@@ -130,6 +135,8 @@ impl Client {
 
 pub enum StreamEvent {
     Data(Vec<u8>),
+    /// Des octets manquent à cet endroit du flux : le lecteur était trop en retard.
+    Skipped(u64),
     End,
 }
 
