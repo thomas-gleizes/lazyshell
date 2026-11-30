@@ -21,6 +21,10 @@ pub struct Stripper {
     state: State,
     /// Le dernier octet émis était un `\r` en attente (devenu `\n` s'il n'est pas suivi de `\n`).
     pending_cr: bool,
+    /// Garde les séquences de couleur et de style (`ESC [ … m`).
+    keep_colors: bool,
+    /// Paramètres de la séquence CSI en cours, relevés si les couleurs sont gardées.
+    csi: Vec<u8>,
 }
 
 impl Stripper {
@@ -28,6 +32,8 @@ impl Stripper {
         Stripper {
             state: State::Text,
             pending_cr: false,
+            keep_colors: false,
+            csi: Vec::new(),
         }
     }
 
@@ -37,6 +43,7 @@ impl Stripper {
             match self.state {
                 State::Text => self.text(byte, &mut out),
                 State::Escape => {
+                    self.csi.clear();
                     self.state = match byte {
                         b'[' => State::Csi,
                         b']' => State::Osc,
@@ -47,6 +54,18 @@ impl Stripper {
                 State::Csi => {
                     if (0x40..=0x7e).contains(&byte) {
                         self.state = State::Text;
+                        let style = byte == b'm'
+                            && self
+                                .csi
+                                .iter()
+                                .all(|b| matches!(b, b'0'..=b'9' | b';' | b':'));
+                        if self.keep_colors && style {
+                            out.extend_from_slice(b"\x1b[");
+                            out.extend_from_slice(&self.csi);
+                            out.push(b'm');
+                        }
+                    } else if self.keep_colors {
+                        self.csi.push(byte);
                     }
                 }
                 State::Osc => match byte {
@@ -86,6 +105,41 @@ impl Stripper {
             _ => out.push(byte),
         }
     }
+}
+
+/// La fin d'une sortie, prête à être rejouée en tête de la suivante : au plus `max_lines`
+/// lignes et `max_bytes` octets. Les couleurs restent ; tout ce qui déplace le curseur,
+/// efface l'écran ou change de mode est retiré, pour que le terminal n'en hérite pas.
+pub fn carry_over(raw: &[u8], max_lines: usize, max_bytes: usize) -> Vec<u8> {
+    let mut stripper = Stripper {
+        keep_colors: true,
+        ..Stripper::new()
+    };
+    let mut text = stripper.feed(raw);
+    if text.last().is_some_and(|&b| b != b'\n') {
+        text.push(b'\n');
+    }
+    let mut tail = last_lines(&text, max_lines);
+    if tail.len() > max_bytes {
+        let cut = tail.len() - max_bytes;
+        // On coupe de préférence sur une fin de ligne, sinon entre deux caractères UTF-8.
+        let start = match tail[cut..].iter().position(|&b| b == b'\n') {
+            Some(newline) if cut + newline + 1 < tail.len() => cut + newline + 1,
+            _ => (cut..tail.len())
+                .find(|&i| tail[i] & 0xc0 != 0x80)
+                .unwrap_or(tail.len()),
+        };
+        tail = &tail[start..];
+    }
+    // Un terminal attend `\r\n` : un `\n` seul descendrait sans revenir en début de ligne.
+    let mut out = Vec::with_capacity(tail.len() + max_lines);
+    for &byte in tail {
+        if byte == b'\n' {
+            out.push(b'\r');
+        }
+        out.push(byte);
+    }
+    out
 }
 
 /// Les `n` dernières lignes de `text` (la fin de ligne finale ne compte pas comme une ligne).
@@ -131,6 +185,39 @@ mod tests {
     #[test]
     fn lone_cr_becomes_newline() {
         assert_eq!(strip(&[b"10%\r50%\r100%\n"]), "10%\n50%\n100%\n");
+    }
+
+    #[test]
+    fn carried_output_keeps_colors_and_nothing_else() {
+        let raw = b"\x1b[?1049h\x1b[2J\x1b[H\x1b[31mrouge\x1b[0m\r\n\x1b]0;titre\x07fin\x1b[5C";
+        assert_eq!(
+            carry_over(raw, 10, 1000),
+            b"\x1b[31mrouge\x1b[0m\r\nfin\r\n"
+        );
+        assert_eq!(carry_over(b"", 10, 1000), b"");
+    }
+
+    #[test]
+    fn carried_output_is_bounded() {
+        assert_eq!(carry_over(b"a\nb\nc\n", 2, 1000), b"b\r\nc\r\n");
+        assert_eq!(carry_over(b"aaaa\nbb\n", 10, 5), b"bb\r\n");
+        // Une seule ligne trop longue : coupée sans casser un caractère.
+        assert_eq!(carry_over("ééé".as_bytes(), 10, 4), "é\r\n".as_bytes());
+    }
+
+    #[test]
+    fn carried_output_survives_replay_in_a_terminal() {
+        use tui_term::vt100;
+
+        let mut parser = vt100::Parser::new(10, 40, 100);
+        parser.process(&carry_over(
+            b"avant\r\n\x1b[?1049hplein \xc3\xa9cran\r\n\x1b[2J",
+            10,
+            1000,
+        ));
+        parser.process(b"suite\r\n");
+        assert!(!parser.screen().alternate_screen());
+        assert_eq!(parser.screen().contents(), "avant\nplein écran\nsuite");
     }
 
     #[test]

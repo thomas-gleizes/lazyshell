@@ -7,6 +7,9 @@ use serde::{Deserialize, Deserializer, de};
 
 const DEFAULT_FILES: [&str; 2] = ["lazyshell.yml", "lazyshell.yaml"];
 const DEFAULT_READY_TIMEOUT: Duration = Duration::from_secs(60);
+const DEFAULT_RESTART_DELAY: Duration = Duration::from_secs(1);
+const DEFAULT_RESTART_MAX_DELAY: Duration = Duration::from_secs(60);
+const DEFAULT_RESET_AFTER: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Deserialize)]
 pub struct Config {
@@ -99,6 +102,154 @@ fn duration<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Duration, D::E
         })
 }
 
+fn optional_duration<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Duration>, D::Error> {
+    duration(deserializer).map(Some)
+}
+
+/// Quelles sorties d'un processus entraînent sa relance automatique.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RestartPolicy {
+    #[default]
+    Never,
+    /// Code de sortie différent de 0 (signal compris).
+    OnFailure,
+    /// Toute sortie.
+    Always,
+}
+
+/// Évolution de l'attente d'une relance à la suivante.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Backoff {
+    /// Doublée à chaque relance, jusqu'à `max_delay`.
+    #[default]
+    Exponential,
+    /// Toujours `delay`.
+    Fixed,
+}
+
+/// Relance automatique : `restart: on-failure`, ou un bloc de réglages. Un arrêt demandé
+/// par l'utilisateur ne relance jamais.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestartConfig {
+    pub policy: RestartPolicy,
+    /// Nombre maximal de relances d'affilée ; `None` : illimité.
+    pub max_restarts: Option<u32>,
+    /// Attente avant la première relance.
+    pub delay: Duration,
+    /// Plafond de l'attente en `backoff: exponential`.
+    pub max_delay: Duration,
+    pub backoff: Backoff,
+    /// Durée de fonctionnement d'un service qui remet le compteur à zéro, si précisée.
+    pub reset_after: Option<Duration>,
+}
+
+impl Default for RestartConfig {
+    fn default() -> Self {
+        RestartConfig {
+            policy: RestartPolicy::Never,
+            max_restarts: None,
+            delay: DEFAULT_RESTART_DELAY,
+            max_delay: DEFAULT_RESTART_MAX_DELAY,
+            backoff: Backoff::default(),
+            reset_after: None,
+        }
+    }
+}
+
+impl RestartConfig {
+    /// La politique demande-t-elle de relancer après cette sortie ?
+    pub fn wants(&self, code: i32) -> bool {
+        match self.policy {
+            RestartPolicy::Never => false,
+            RestartPolicy::OnFailure => code != 0,
+            RestartPolicy::Always => true,
+        }
+    }
+
+    /// Attente avant la relance qui suit `done` relances déjà faites d'affilée.
+    pub fn delay_before(&self, done: u32) -> Duration {
+        match self.backoff {
+            Backoff::Fixed => self.delay,
+            Backoff::Exponential => 2u32
+                .checked_pow(done)
+                .and_then(|factor| self.delay.checked_mul(factor))
+                .map_or(self.max_delay, |delay| delay.min(self.max_delay)),
+        }
+    }
+
+    pub fn reset_after(&self) -> Duration {
+        self.reset_after.unwrap_or(DEFAULT_RESET_AFTER)
+    }
+}
+
+/// Forme détaillée de `restart`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RestartBlock {
+    policy: RestartPolicy,
+    max_restarts: Option<u32>,
+    #[serde(default, deserialize_with = "optional_duration")]
+    delay: Option<Duration>,
+    #[serde(default, deserialize_with = "optional_duration")]
+    max_delay: Option<Duration>,
+    #[serde(default)]
+    backoff: Backoff,
+    #[serde(default, deserialize_with = "optional_duration")]
+    reset_after: Option<Duration>,
+}
+
+impl RestartBlock {
+    fn resolve(self) -> Result<RestartConfig, &'static str> {
+        if self.max_restarts == Some(0) {
+            return Err("`max_restarts` vaut au moins 1 (`policy: never` pour ne pas relancer)");
+        }
+        let delay = self.delay.unwrap_or(DEFAULT_RESTART_DELAY);
+        if self.max_delay.is_some() && self.backoff == Backoff::Fixed {
+            return Err("`max_delay` ne s'applique pas à `backoff: fixed`");
+        }
+        // Par défaut, le plafond ne passe jamais sous la première attente.
+        let max_delay = self
+            .max_delay
+            .unwrap_or_else(|| delay.max(DEFAULT_RESTART_MAX_DELAY));
+        if max_delay < delay {
+            return Err("`max_delay` doit être au moins égal à `delay`");
+        }
+        Ok(RestartConfig {
+            policy: self.policy,
+            max_restarts: self.max_restarts,
+            delay,
+            max_delay,
+            backoff: self.backoff,
+            reset_after: self.reset_after,
+        })
+    }
+}
+
+// Écrit à la main : un `enum` `untagged` remplacerait l'erreur précise (clé inconnue,
+// durée invalide…) par « aucune variante ne correspond ».
+impl<'de> Deserialize<'de> for RestartConfig {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_yaml::Value::deserialize(deserializer)?;
+        let config = if value.is_mapping() {
+            RestartBlock::deserialize(value)
+                .map_err(|err| err.to_string())
+                .and_then(|block| block.resolve().map_err(str::to_string))
+        } else {
+            RestartPolicy::deserialize(value)
+                .map(|policy| RestartConfig {
+                    policy,
+                    ..Default::default()
+                })
+                .map_err(|err| err.to_string())
+        };
+        config.map_err(|err| de::Error::custom(format!("restart : {err}")))
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct SessionConfig {
     pub name: String,
@@ -119,6 +270,8 @@ pub struct SessionConfig {
     #[serde(default)]
     pub depends_on: Vec<String>,
     pub ready: Option<ReadyConfig>,
+    #[serde(default)]
+    pub restart: RestartConfig,
 }
 
 impl Config {
@@ -214,6 +367,20 @@ impl Config {
                     "{} : `ready` ne s'applique qu'à un service, pas à une session `type: task`",
                     session.name
                 );
+            }
+            if session.kind == Kind::Task {
+                if session.restart.policy == RestartPolicy::Always {
+                    bail!(
+                        "{} : `restart: always` ne s'applique qu'à un service ; une `type: task` accepte `on-failure`",
+                        session.name
+                    );
+                }
+                if session.restart.reset_after.is_some() {
+                    bail!(
+                        "{} : `restart.reset_after` ne s'applique qu'à un service, pas à une session `type: task`",
+                        session.name
+                    );
+                }
             }
             if let Some(unknown) = session.depends_on.iter().find(|d| !seen.contains(d)) {
                 bail!(
@@ -352,6 +519,100 @@ mod tests {
         assert!(parse("sessions: [{name: a, command: x, type: job}]").is_err());
         assert!(
             parse("sessions: [{name: a, command: x, ready: {command: y, timout: 3}}]").is_err()
+        );
+    }
+
+    fn restart(value: &str) -> Result<RestartConfig> {
+        parse(&format!(
+            "sessions: [{{name: a, command: x, restart: {value}}}]"
+        ))
+        .map(|mut config| config.sessions.remove(0).restart)
+    }
+
+    #[test]
+    fn restart_is_read_in_both_forms() {
+        let absent = parse("sessions: [{name: a, command: x}]").unwrap();
+        assert_eq!(absent.sessions[0].restart, RestartConfig::default());
+
+        let short = restart("on-failure").unwrap();
+        assert_eq!(short.policy, RestartPolicy::OnFailure);
+        assert_eq!(short.max_restarts, None);
+        assert_eq!(short.delay, Duration::from_secs(1));
+        assert_eq!(short.max_delay, Duration::from_secs(60));
+        assert_eq!(short.backoff, Backoff::Exponential);
+        assert_eq!(short.reset_after(), Duration::from_secs(10));
+        assert_eq!(restart("{policy: on-failure}").unwrap(), short);
+
+        let block = restart(
+            "{policy: always, max_restarts: 5, delay: 2, max_delay: 2m, backoff: exponential, reset_after: 20s}",
+        )
+        .unwrap();
+        assert_eq!(block.policy, RestartPolicy::Always);
+        assert_eq!(block.max_restarts, Some(5));
+        assert_eq!(block.delay, Duration::from_secs(2));
+        assert_eq!(block.max_delay, Duration::from_secs(120));
+        assert_eq!(block.reset_after(), Duration::from_secs(20));
+
+        // Une première attente longue relève le plafond par défaut.
+        let long = restart("{policy: always, delay: 5m}").unwrap();
+        assert_eq!(long.max_delay, Duration::from_secs(300));
+    }
+
+    #[test]
+    fn restart_delays_follow_the_backoff() {
+        let delays = |value: &str| {
+            let config = restart(value).unwrap();
+            [0, 1, 2, 3, 40].map(|done| config.delay_before(done).as_secs())
+        };
+        assert_eq!(delays("on-failure"), [1, 2, 4, 8, 60]);
+        assert_eq!(
+            delays("{policy: always, delay: 3, max_delay: 10}"),
+            [3, 6, 10, 10, 10]
+        );
+        assert_eq!(
+            delays("{policy: always, delay: 3, backoff: fixed}"),
+            [3, 3, 3, 3, 3]
+        );
+    }
+
+    #[test]
+    fn invalid_restart_settings_are_explained() {
+        for (value, expected) in [
+            ("sometimes", "sometimes"),
+            ("{max_restarts: 3}", "policy"),
+            ("{policy: always, max_restart: 3}", "max_restart"),
+            ("{policy: always, max_restarts: 0}", "max_restarts"),
+            ("{policy: always, delay: 500ms}", "durée invalide"),
+            ("{policy: always, delay: 0}", "durée invalide"),
+            ("{policy: always, delay: 10, max_delay: 5}", "max_delay"),
+            ("{policy: always, backoff: fixed, max_delay: 5}", "fixed"),
+            ("{policy: always, backoff: linear}", "linear"),
+        ] {
+            let message = format!("{:#}", restart(value).unwrap_err());
+            assert!(message.contains(expected), "{value} : {message}");
+        }
+    }
+
+    #[test]
+    fn a_task_restarts_on_failure_only() {
+        let task = |value: &str| {
+            parse(&format!(
+                "sessions: [{{name: a, type: task, command: x, restart: {value}}}]"
+            ))
+        };
+        assert!(task("on-failure").is_ok());
+        assert!(task("never").is_ok());
+        assert!(
+            task("always")
+                .unwrap_err()
+                .to_string()
+                .contains("restart: always")
+        );
+        assert!(
+            task("{policy: on-failure, reset_after: 5}")
+                .unwrap_err()
+                .to_string()
+                .contains("reset_after")
         );
     }
 }

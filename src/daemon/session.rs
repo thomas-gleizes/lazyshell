@@ -3,7 +3,7 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -11,14 +11,21 @@ use anyhow::Result;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 use super::probe::{self, Probe, Readiness};
-use super::schedule::Wait;
+use super::schedule::{Cause, Wait};
 use super::usage::{Sampler, Usage};
-use crate::config::{Kind, ReadyConfig, SessionConfig};
+use crate::config::{Kind, ReadyConfig, RestartConfig, RestartPolicy, SessionConfig};
+use crate::{i18n, plain};
 
 /// Taille d'historique rejouée à un nouveau client ; le tampon peut monter à 2× avant d'être rogné.
 const RING_CAP: usize = 2 * 1024 * 1024;
 const DEFAULT_SIZE: (u16, u16) = (24, 80);
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
+/// Sortie de l'essai précédent reprise après une relance automatique.
+const CARRY_LINES: usize = 200;
+const CARRY_BYTES: usize = 64 * 1024;
+/// Attente maximale de la fin de la sortie avant d'appliquer la politique de relance : un
+/// descendant du processus peut garder le PTY ouvert indéfiniment.
+const DRAIN_LIMIT: Duration = Duration::from_millis(200);
 
 static NEXT_RUN_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -69,6 +76,8 @@ pub struct Run {
     output: Mutex<Output>,
     pub status: Mutex<Status>,
     pub started_at: Instant,
+    /// Moment où la fin du processus a été constatée.
+    ended_at: OnceLock<Instant>,
     pid: u32,
     /// L'arrêt de ce processus a été demandé : sa sortie ne vaut pas réussite.
     stop_requested: AtomicBool,
@@ -141,6 +150,20 @@ pub struct Session {
     /// Dernière taille de panneau connue, appliquée aux (re)démarrages.
     size: (u16, u16),
     restart_pending: Arc<AtomicBool>,
+    /// Politique de relance ; hors de `Spec` : elle s'applique tout de suite.
+    restart: RestartConfig,
+    /// Relances automatiques d'affilée, comptées pour l'attente et `max_restarts`.
+    streak: u32,
+    /// Échéance de la prochaine relance automatique.
+    restart_at: Option<Instant>,
+    /// `max_restarts` atteint : nombre de relances faites avant d'abandonner.
+    gave_up: Option<u32>,
+    /// Exécution dont la fin a déjà été examinée : chacune ne relance qu'une fois.
+    handled_run: Option<u64>,
+    /// Relance automatique en cours de démarrage : code de sortie qui la motive.
+    retrying: Option<i32>,
+    /// Relances automatiques qui ont mené à l'exécution en cours (ou dernière).
+    pub restarts: u32,
 }
 
 impl Session {
@@ -157,6 +180,13 @@ impl Session {
             run: None,
             size: DEFAULT_SIZE,
             restart_pending: Arc::new(AtomicBool::new(false)),
+            restart: config.restart.clone(),
+            streak: 0,
+            restart_at: None,
+            gave_up: None,
+            handled_run: None,
+            retrying: None,
+            restarts: 0,
         }
     }
 
@@ -164,6 +194,7 @@ impl Session {
     /// ont changé ; une session en cours n'est pas touchée, et n'est marquée `outdated`
     /// que si son lancement diffère.
     pub fn update(&mut self, config: &SessionConfig, base: &std::path::Path, shell: &str) -> bool {
+        self.set_restart(&config.restart);
         self.group = group_of(config);
         let rewired = self.kind != config.kind || self.depends_on != config.depends_on;
         self.kind = config.kind;
@@ -175,6 +206,139 @@ impl Session {
         self.spec = spec;
         self.outdated = self.is_active();
         true
+    }
+
+    /// Applique une politique relue : une attente en cours garde son échéance, sauf si la
+    /// relance est retirée.
+    fn set_restart(&mut self, restart: &RestartConfig) {
+        self.restart = restart.clone();
+        if restart.policy == RestartPolicy::Never {
+            self.restart_at = None;
+            self.gave_up = None;
+            // Une relance échue mais retenue par ses dépendances est abandonnée aussi.
+            if self.retrying.take().is_some() {
+                self.wait = None;
+            }
+        }
+    }
+
+    pub fn restart_config(&self) -> &RestartConfig {
+        &self.restart
+    }
+
+    /// Prochaine relance automatique : temps restant et numéro de l'essai.
+    pub fn next_restart(&self) -> Option<(Duration, u32)> {
+        self.restart_at.map(|at| {
+            (
+                at.saturating_duration_since(Instant::now()),
+                self.streak + 1,
+            )
+        })
+    }
+
+    pub fn gave_up(&self) -> Option<u32> {
+        self.gave_up
+    }
+
+    /// Ce que la politique de relance oppose aux sessions qui dépendent de celle-ci.
+    pub fn restart_cause(&self) -> Option<Cause> {
+        if let Some((_, attempt)) = self.next_restart() {
+            return Some(Cause::Restarting {
+                attempt,
+                max: self.restart.max_restarts,
+            });
+        }
+        self.gave_up.map(Cause::GaveUp)
+    }
+
+    /// Démarrage demandé par l'utilisateur : le compteur repart de zéro et la fin de
+    /// l'exécution passée n'armera plus de relance.
+    pub fn reset_restarts(&mut self) {
+        self.streak = 0;
+        self.retrying = None;
+        self.forget_exit();
+    }
+
+    /// Annule la relance prévue, ou celle qu'une exécution déjà terminée allait prévoir.
+    fn forget_exit(&mut self) {
+        self.restart_at = None;
+        self.gave_up = None;
+        if let Some(Status::Exited(_)) = self.status() {
+            self.handled_run = self.run.as_ref().map(|run| run.id);
+        }
+    }
+
+    /// Applique la politique de relance à une exécution qui vient de finir. Renvoie `true`,
+    /// une seule fois, quand la relance prévue arrive à échéance : la session est alors en
+    /// attente, et l'ordonnanceur la démarre dès que ses dépendances le permettent.
+    pub fn supervise(&mut self) -> bool {
+        self.examine_exit();
+        if self.restart_at.is_none_or(|at| Instant::now() < at) {
+            return false;
+        }
+        self.restart_at = None;
+        let Some(Status::Exited(code)) = self.status() else {
+            return false;
+        };
+        self.streak += 1;
+        self.retrying = Some(code);
+        self.wait = Some(Wait::On(Vec::new()));
+        true
+    }
+
+    fn examine_exit(&mut self) {
+        let Some(run) = self.run.clone() else { return };
+        if self.handled_run == Some(run.id) {
+            return;
+        }
+        let Status::Exited(code) = *run.status.lock().unwrap() else {
+            return;
+        };
+        let Some(&ended_at) = run.ended_at.get() else {
+            return;
+        };
+        // Les derniers octets d'abord, pour qu'une ligne d'abandon vienne après eux.
+        if !run.output.lock().unwrap().closed && ended_at.elapsed() < DRAIN_LIMIT {
+            return;
+        }
+        self.handled_run = Some(run.id);
+        // Arrêt ou redémarrage demandé, ou nouveau démarrage déjà en attente.
+        if run.stop_requested.load(Ordering::SeqCst)
+            || self.restart_pending()
+            || self.wait.is_some()
+        {
+            return;
+        }
+        if !self.restart.wants(code) {
+            self.streak = 0;
+            return;
+        }
+        // Un service resté assez longtemps en état de marche commence une nouvelle série.
+        // Pour une tâche, la durée ne dit rien : elle peut échouer après un long travail.
+        let ready_at = match &self.probe {
+            Some(probe) => probe.ready_at(),
+            None => Some(run.started_at),
+        };
+        if self.kind == Kind::Service
+            && ready_at.is_some_and(|since| {
+                ended_at.saturating_duration_since(since) >= self.restart.reset_after()
+            })
+        {
+            self.streak = 0;
+        }
+        if self
+            .restart
+            .max_restarts
+            .is_some_and(|max| self.streak >= max)
+        {
+            self.gave_up = Some(self.streak);
+            run.output
+                .lock()
+                .unwrap()
+                .push(&notice(&i18n::restart_gave_up_notice(self.streak, code)));
+        } else {
+            self.restart_at = Some(ended_at + self.restart.delay_before(self.streak));
+        }
     }
 
     pub fn status(&self) -> Option<Status> {
@@ -224,6 +388,8 @@ impl Session {
             return Ok(());
         }
         self.restart_pending.store(false, Ordering::SeqCst);
+        self.restart_at = None;
+        self.gave_up = None;
         self.outdated = false;
         self.probe = None;
 
@@ -246,17 +412,34 @@ impl Session {
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader()?;
 
+        // Après une relance automatique, la fin de l'essai précédent reste lisible.
+        let history = match (self.retrying.take(), &self.run) {
+            (Some(code), Some(previous)) => {
+                let output = previous.output.lock().unwrap();
+                let mut history = plain::carry_over(&output.ring, CARRY_LINES, CARRY_BYTES);
+                history.extend(notice(&i18n::restart_notice(
+                    code,
+                    self.streak,
+                    self.restart.max_restarts,
+                )));
+                history
+            }
+            _ => Vec::new(),
+        };
+        self.restarts = self.streak;
+
         let started_at = Instant::now();
         let pid = child.process_id().unwrap_or(0);
         let run = Arc::new(Run {
             id: NEXT_RUN_ID.fetch_add(1, Ordering::Relaxed),
             output: Mutex::new(Output {
-                ring: Vec::new(),
+                ring: history,
                 subscribers: Vec::new(),
                 closed: false,
             }),
             status: Mutex::new(Status::Running),
             started_at,
+            ended_at: OnceLock::new(),
             pid,
             stop_requested: AtomicBool::new(false),
             sampler: Mutex::new(Sampler::new(pid, started_at)),
@@ -281,6 +464,7 @@ impl Session {
         let waiting = Arc::clone(&run);
         thread::spawn(move || {
             let code = child.wait().map(|s| s.exit_code() as i32).unwrap_or(-1);
+            let _ = waiting.ended_at.set(Instant::now());
             *waiting.status.lock().unwrap() = Status::Exited(code);
         });
 
@@ -303,7 +487,11 @@ impl Session {
     pub fn cancel_and_stop(&mut self) {
         self.wait = None;
         self.restart_pending.store(false, Ordering::SeqCst);
+        self.retrying = None;
+        self.streak = 0;
         self.stop();
+        // Après `stop` : un processus qui s'est terminé juste avant ne sera pas relancé.
+        self.forget_exit();
     }
 
     /// SIGTERM sur tout le groupe de processus, puis SIGKILL après le délai.
@@ -412,6 +600,11 @@ impl Session {
     pub fn subscribe(&self) -> Option<Subscription> {
         self.run.as_ref().map(|run| run.subscribe())
     }
+}
+
+/// Ligne d'information de lazyshell (grisée) à ajouter à la sortie d'une session.
+fn notice(message: &str) -> Vec<u8> {
+    format!("\x1b[0m\x1b[90m[lazyshell] {message}\x1b[0m\r\n").into_bytes()
 }
 
 fn group_of(config: &SessionConfig) -> String {

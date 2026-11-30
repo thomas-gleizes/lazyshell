@@ -4,7 +4,7 @@ use std::time::Duration;
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 
-use super::schedule::Wait;
+use super::schedule::{Origin, Wait};
 use super::session::{Session, Status, Subscription, shutdown};
 use super::usage::Usage;
 use crate::config::Config;
@@ -33,6 +33,13 @@ pub enum State {
     Waiting,
     /// Démarrage impossible tant qu'une dépendance reste en échec.
     Blocked,
+    /// Processus terminé, relance automatique prévue dans `delay`.
+    Restarting {
+        delay: Duration,
+        /// Numéro de la relance à venir dans la série.
+        attempt: u32,
+        max: Option<u32>,
+    },
 }
 
 /// Vue d'une session sans accès au processus : ce que la TUI a le droit de savoir.
@@ -54,6 +61,10 @@ pub struct SessionInfo {
     pub command: String,
     /// Ce qui retient le démarrage ; présent pour les états `Waiting` et `Blocked`.
     pub wait: Option<Wait>,
+    /// Relances automatiques qui ont mené à l'exécution en cours (ou dernière).
+    pub restarts: u32,
+    /// `max_restarts` atteint : nombre de relances faites avant d'abandonner.
+    pub gave_up: Option<u32>,
 }
 
 /// Bilan d'un rechargement de la config.
@@ -63,6 +74,8 @@ pub struct ReloadReport {
     pub removed: Vec<String>,
     /// Définition modifiée : prise en compte au prochain démarrage.
     pub changed: Vec<String>,
+    /// Politique de relance modifiée : appliquée tout de suite.
+    pub restart: Vec<String>,
 }
 
 pub struct Manager {
@@ -118,7 +131,7 @@ impl Manager {
             .collect();
         // Un échec de lancement n'empêche pas le daemon de servir les autres sessions :
         // il reste visible dans l'état de la session (`Blocked`).
-        let _ = manager.request(&autostart);
+        let _ = manager.request(&autostart, Origin::Config);
         manager
     }
 
@@ -161,6 +174,9 @@ impl Manager {
                     if rewired && session.wait.is_some() {
                         to_request.push(cfg.name.clone());
                     }
+                    if session.restart_config() != &cfg.restart {
+                        report.restart.push(cfg.name.clone());
+                    }
                     if session.update(cfg, base, &shell) {
                         report.changed.push(cfg.name.clone());
                     }
@@ -181,7 +197,7 @@ impl Manager {
             .filter_map(|name| self.index_of(name))
             .collect();
         // La config est appliquée : un échec de lancement ne la fait pas refuser.
-        let _ = self.request(&to_request);
+        let _ = self.request(&to_request, Origin::Config);
         Ok(report)
     }
 
@@ -197,7 +213,14 @@ impl Manager {
                     (None, None) => State::NotStarted,
                     (None, Some(Status::Running)) => State::Running,
                     (None, Some(Status::Stopping)) => State::Stopping,
-                    (None, Some(Status::Exited(code))) => State::Exited(code),
+                    (None, Some(Status::Exited(code))) => match session.next_restart() {
+                        Some((delay, attempt)) => State::Restarting {
+                            delay,
+                            attempt,
+                            max: session.restart_config().max_restarts,
+                        },
+                        None => State::Exited(code),
+                    },
                 };
                 SessionInfo {
                     name: session.name.clone(),
@@ -213,16 +236,18 @@ impl Manager {
                     usage: session.usage(),
                     command: session.command(),
                     wait: session.wait.clone(),
+                    restarts: session.restarts,
+                    gave_up: session.gave_up(),
                 }
             })
             .collect()
     }
 
-    /// Au moins une session tourne, s'arrête ou attend ses dépendances.
+    /// Au moins une session tourne, s'arrête, attend ses dépendances ou sa relance.
     pub fn has_active(&self) -> bool {
-        self.sessions
-            .iter()
-            .any(|s| s.is_active() || matches!(s.wait, Some(Wait::On(_))))
+        self.sessions.iter().any(|s| {
+            s.is_active() || matches!(s.wait, Some(Wait::On(_))) || s.next_restart().is_some()
+        })
     }
 
     /// Fait avancer sondes, redémarrages et attentes ; à appeler régulièrement.
@@ -230,11 +255,15 @@ impl Manager {
         for session in &mut self.sessions {
             session.tick();
         }
+        // Les relances échues sont démarrées par l'ordonnanceur, avec les autres attentes.
+        for session in &mut self.sessions {
+            session.supervise();
+        }
         let restarts: Vec<usize> = (0..self.sessions.len())
             .filter(|&i| self.sessions[i].take_restart())
             .collect();
         // Un échec de lancement reste visible dans l'état de la session (`Blocked`).
-        let _ = self.request(&restarts);
+        let _ = self.request(&restarts, Origin::User);
     }
 
     /// Applique la commande à toutes les sessions visées ; renvoie la première erreur.
@@ -252,13 +281,13 @@ impl Manager {
             return Err(anyhow!("cible inconnue"));
         }
         match command {
-            Command::Start(_) => self.request(&hits),
+            Command::Start(_) => self.request(&hits, Origin::User),
             Command::Stop(_) => {
                 for index in hits {
                     self.sessions[index].cancel_and_stop();
                 }
                 // Les sessions qui attendaient celles-ci sont bloquées sans attendre `tick`.
-                self.request(&[])
+                self.request(&[], Origin::User)
             }
             Command::Restart(_) => {
                 // Les actives s'arrêtent d'abord : les autres voient ainsi leurs dépendances
@@ -269,7 +298,7 @@ impl Manager {
                 for index in active {
                     self.sessions[index].request_restart();
                 }
-                self.request(&idle)
+                self.request(&idle, Origin::User)
             }
         }
     }
@@ -320,6 +349,7 @@ impl ReloadReport {
             (i18n::reload_added(), &self.added),
             (i18n::reload_removed(), &self.removed),
             (i18n::reload_changed(), &self.changed),
+            (i18n::reload_restart(), &self.restart),
         ]
         .into_iter()
         .filter(|(_, names)| !names.is_empty())

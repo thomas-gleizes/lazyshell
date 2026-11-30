@@ -310,6 +310,7 @@ impl App {
                 State::Running => '●',
                 State::Stopping => '◌',
                 State::Waiting => '◔',
+                State::Restarting { .. } => '↻',
                 State::Exited(_) | State::Blocked => '✖',
             };
             title.insert_str(0, &format!("{icon} "));
@@ -816,9 +817,15 @@ impl App {
     fn draw_command(&self, frame: &mut Frame, area: Rect) {
         // La raison d'une attente s'affiche dans le titre, même sous une ancienne sortie.
         let mut title = vec![Span::raw(i18n::command_title())];
-        if let Some(wait) = &self.current().wait {
+        let info = self.current();
+        let reason = info
+            .wait
+            .as_ref()
+            .map(i18n::wait_reason)
+            .or_else(|| info.gave_up.map(i18n::gave_up));
+        if let Some(reason) = reason {
             title.push(Span::styled(
-                format!("· {} ", i18n::wait_reason(wait)),
+                format!("· {reason} "),
                 Style::new().fg(Color::Yellow),
             ));
         }
@@ -1064,7 +1071,7 @@ impl App {
         let text = i18n::help_text();
         let area = frame
             .area()
-            .centered(Constraint::Length(74), Constraint::Length(25));
+            .centered(Constraint::Length(74), Constraint::Length(26));
         frame.render_widget(ratatui::widgets::Clear, area);
         frame.render_widget(
             Paragraph::new(text)
@@ -1113,8 +1120,9 @@ fn daemon_label(config: &Path, depth: usize) -> String {
     }
 }
 
+/// Symbole, couleur et texte d'une session dans la liste.
 fn status_display(session: &SessionInfo) -> (&'static str, Color, String) {
-    match session.state {
+    let (symbol, color, mut label) = match session.state {
         State::NotStarted => ("○", Color::DarkGray, i18n::stopped().into()),
         State::Running if session.outdated => (
             "●",
@@ -1127,7 +1135,20 @@ fn status_display(session: &SessionInfo) -> (&'static str, Color, String) {
         State::Exited(code) => ("●", Color::Red, i18n::failed(code)),
         State::Waiting => ("◔", Color::Yellow, i18n::waiting().into()),
         State::Blocked => ("✖", Color::Red, i18n::blocked().into()),
+        State::Restarting {
+            delay,
+            attempt,
+            max,
+        } => {
+            // Le numéro de l'essai est déjà dans le texte : pas de `↻N` en plus.
+            let label = i18n::restarting(delay, attempt, max);
+            return ("↻", Color::Yellow, label);
+        }
+    };
+    if session.restarts > 0 {
+        label = format!("{label} ↻{}", session.restarts);
     }
+    (symbol, color, label)
 }
 
 fn format_duration(secs: u64) -> String {

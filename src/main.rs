@@ -24,6 +24,8 @@ use daemon::{Command, SessionInfo, State, Target};
 
 /// Le daemon laisse 10 s à une session avant le SIGKILL.
 const KILL_WAIT: Duration = Duration::from_secs(15);
+/// Largeur minimale de la colonne d'état de `status`.
+const STATE_WIDTH: usize = 16;
 
 const INSTALL_SCRIPT_URL: &str =
     "https://raw.githubusercontent.com/thomas-gleizes/lazyshell/main/install.sh";
@@ -195,6 +197,7 @@ fn state_icon(info: &SessionInfo) -> &'static str {
         State::Running => "●",
         State::Stopping => "◌",
         State::Waiting => "◔",
+        State::Restarting { .. } => "↻",
         State::Exited(_) | State::Blocked => "✖",
     }
 }
@@ -354,8 +357,16 @@ fn connect(path: Option<PathBuf>) -> Result<Client> {
 }
 
 fn print_status(client: &mut Client) -> Result<()> {
-    println!("{}", i18n::status_header());
-    for info in client.list()? {
+    let infos = client.list()?;
+    // La colonne d'état s'élargit pour les libellés longs (relance prévue).
+    let width = infos
+        .iter()
+        .map(|info| state_label(info).chars().count())
+        .max()
+        .unwrap_or(0)
+        .max(STATE_WIDTH);
+    println!("{}", i18n::status_header(width));
+    for info in infos {
         let (cpu, memory, mut ports) = match &info.usage {
             Some(usage) => (
                 format!("{:.1}%", usage.cpu_percent),
@@ -366,11 +377,16 @@ fn print_status(client: &mut Client) -> Result<()> {
         };
         let pid = info.pid.map_or("-".to_string(), |pid| pid.to_string());
         // La raison d'une attente ferme la ligne, pour ne pas décaler les colonnes.
-        if let Some(wait) = &info.wait {
-            ports = format!("{ports}  ({})", i18n::wait_reason(wait));
+        let reason = info
+            .wait
+            .as_ref()
+            .map(i18n::wait_reason)
+            .or_else(|| info.gave_up.map(i18n::gave_up));
+        if let Some(reason) = reason {
+            ports = format!("{ports}  ({reason})");
         }
         println!(
-            "{:<14} {:<20} {:<16} {pid:>7} {cpu:>6} {memory:>9}  {ports}",
+            "{:<14} {:<20} {:<width$} {pid:>7} {cpu:>6} {memory:>9}  {ports}",
             info.group,
             info.name,
             state_label(&info)
@@ -416,25 +432,38 @@ fn state_label(info: &SessionInfo) -> String {
         State::Exited(code) => i18n::failed(code),
         State::Waiting => i18n::waiting().to_string(),
         State::Blocked => i18n::blocked().to_string(),
+        State::Restarting {
+            delay,
+            attempt,
+            max,
+        } => i18n::restarting(delay, attempt, max),
     }
 }
 
-/// L'état, ou la raison complète quand le démarrage est retenu.
+/// L'état, ou la raison complète quand le démarrage est retenu ou la relance abandonnée.
 fn state_detail(info: &SessionInfo) -> String {
-    info.wait
-        .as_ref()
-        .map_or_else(|| state_label(info), i18n::wait_reason)
+    if let Some(wait) = &info.wait {
+        return i18n::wait_reason(wait);
+    }
+    match info.gave_up {
+        Some(restarts) => format!("{}, {}", state_label(info), i18n::gave_up(restarts)),
+        None => state_label(info),
+    }
 }
 
-/// Processus en cours, ou démarrage encore demandé (en attente ou bloqué).
+/// Processus en cours, ou démarrage encore demandé (en attente, bloqué ou relance prévue).
 fn is_active(info: &SessionInfo) -> bool {
-    matches!(info.state, State::Running | State::Stopping) || info.wait.is_some()
+    matches!(
+        info.state,
+        State::Running | State::Stopping | State::Restarting { .. }
+    ) || info.wait.is_some()
 }
 
 /// Sessions à arrêter : les démarrages retenus d'abord, pour qu'aucun ne parte entre-temps.
 fn stop_order(infos: Vec<SessionInfo>) -> Vec<SessionInfo> {
     let mut active: Vec<_> = infos.into_iter().filter(is_active).collect();
-    active.sort_by_key(|info| info.wait.is_none());
+    active
+        .sort_by_key(|info| info.wait.is_none() && !matches!(info.state, State::Restarting { .. }));
     active
 }
 

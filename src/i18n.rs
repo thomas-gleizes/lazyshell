@@ -2,6 +2,7 @@
 //! Les journaux du daemon et les messages d'erreur internes restent en français.
 
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use serde::Deserialize;
 
@@ -67,6 +68,49 @@ pub fn blocked() -> &'static str {
     pick_static("bloquée", "blocked")
 }
 
+/// `3`, ou `3/5` avec un maximum.
+fn attempt_of(attempt: u32, max: Option<u32>) -> String {
+    match max {
+        Some(max) => format!("{attempt}/{max}"),
+        None => attempt.to_string(),
+    }
+}
+
+/// Relance automatique prévue ; le temps restant est arrondi à la seconde supérieure.
+pub fn restarting(delay: Duration, attempt: u32, max: Option<u32>) -> String {
+    let secs = delay.as_millis().div_ceil(1000);
+    let attempt = attempt_of(attempt, max);
+    pick(
+        format!("relance dans {secs}s (#{attempt})"),
+        format!("restarting in {secs}s (#{attempt})"),
+    )
+}
+
+pub fn gave_up(restarts: u32) -> String {
+    let s = if restarts > 1 { "s" } else { "" };
+    pick(
+        format!("abandon après {restarts} relance{s}"),
+        format!("gave up after {restarts} restart{s}"),
+    )
+}
+
+/// Ligne écrite dans la sortie en tête d'une exécution relancée automatiquement.
+pub fn restart_notice(code: i32, attempt: u32, max: Option<u32>) -> String {
+    let attempt = attempt_of(attempt, max);
+    pick(
+        format!("relance auto (code {code}, essai {attempt})"),
+        format!("auto restart (exit code {code}, attempt {attempt})"),
+    )
+}
+
+pub fn restart_gave_up_notice(restarts: u32, code: i32) -> String {
+    format!(
+        "{} {}",
+        gave_up(restarts),
+        pick(format!("(code {code})"), format!("(exit code {code})"))
+    )
+}
+
 /// Ce qui retient le démarrage d'une session, en une phrase.
 pub fn wait_reason(wait: &Wait) -> String {
     match wait {
@@ -88,6 +132,14 @@ pub fn wait_reason(wait: &Wait) -> String {
                     "changed since it last succeeded",
                 )
                 .to_string(),
+                Cause::Restarting { attempt, max } => {
+                    let attempt = attempt_of(*attempt, *max);
+                    pick(
+                        format!("relance auto, essai {attempt}"),
+                        format!("auto restart, attempt {attempt}"),
+                    )
+                }
+                Cause::GaveUp(restarts) => gave_up(*restarts),
             };
             pick(
                 format!("bloquée par {dependency} : {cause}"),
@@ -127,14 +179,14 @@ pub fn ps_header(config_width: usize) -> String {
     )
 }
 
-pub fn status_header() -> String {
+pub fn status_header(state_width: usize) -> String {
     pick(
         format!(
-            "{:<14} {:<20} {:<16} {:>7} {:>6} {:>9}  PORTS",
+            "{:<14} {:<20} {:<state_width$} {:>7} {:>6} {:>9}  PORTS",
             "GROUPE", "SESSION", "ÉTAT", "PID", "CPU", "MÉMOIRE"
         ),
         format!(
-            "{:<14} {:<20} {:<16} {:>7} {:>6} {:>9}  PORTS",
+            "{:<14} {:<20} {:<state_width$} {:>7} {:>6} {:>9}  PORTS",
             "GROUP", "SESSION", "STATE", "PID", "CPU", "MEMORY"
         ),
     )
@@ -328,6 +380,7 @@ f          plein écran on/off (Échap : quitter)
 n / N      occurrence plus ancienne / plus récente   Échap : effacer
 L          recharger la config (sessions en cours inchangées)
 ~          (dans la liste) config modifiée : relancer pour l'appliquer
+↻N         (dans la liste) N relances automatiques d'affilée
 q          quitter la TUI (les sessions continuent)
 Q          arrêter toutes les sessions et le daemon
 
@@ -352,6 +405,7 @@ f          fullscreen on/off (Esc: leave)
 n / N      older / newer match   Esc: clear
 L          reload the config (running sessions unchanged)
 ~          (in the list) config changed: restart to apply it
+↻N         (in the list) N automatic restarts in a row
 q          quit the TUI (sessions keep running)
 Q          stop all sessions and the daemon
 
@@ -406,6 +460,13 @@ pub fn reload_changed() -> &'static str {
     pick_static(
         "modifiées (effet au prochain démarrage)",
         "changed (applied on next start)",
+    )
+}
+
+pub fn reload_restart() -> &'static str {
+    pick_static(
+        "relance auto modifiée (effet immédiat)",
+        "restart policy changed (applied now)",
     )
 }
 

@@ -41,6 +41,8 @@ pub struct Probe {
     /// Échéance de l'essai en cours ; sans objet sans essai.
     attempt_deadline: Instant,
     readiness: Readiness,
+    /// Moment où la sonde a réussi.
+    ready_at: Option<Instant>,
 }
 
 impl Probe {
@@ -53,6 +55,7 @@ impl Probe {
             attempt_limit: ATTEMPT_LIMIT,
             attempt_deadline: now,
             readiness: Readiness::Probing,
+            ready_at: None,
             config,
             context,
         }
@@ -60,6 +63,10 @@ impl Probe {
 
     pub fn readiness(&self) -> Readiness {
         self.readiness
+    }
+
+    pub fn ready_at(&self) -> Option<Instant> {
+        self.ready_at
     }
 
     /// Relance une sonde expirée avec un nouveau délai ; sans effet sinon.
@@ -93,6 +100,7 @@ impl Probe {
                     self.attempt = None;
                     if status.success() {
                         self.readiness = Readiness::Ready;
+                        self.ready_at = Some(Instant::now());
                         return;
                     }
                     self.next_attempt = Instant::now() + RETRY_EVERY;
