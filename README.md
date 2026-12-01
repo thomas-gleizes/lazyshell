@@ -250,7 +250,7 @@ the current directory.
 |---|---|
 | `lazyshell [path]` | Open the TUI (starts the daemon if a `lazyshell.yml` is found; from outside a project, attaches to a running daemon). |
 | `lazyshell status` | Sessions of the project: group, state, PID, CPU, memory, listening ports. |
-| `lazyshell ps [-a]` | Tree of the running sessions under **every** daemon: PID, CPU, memory, listening ports and command. Memory and ports are session totals; `-a` also lists every sub-process, each with its own. |
+| `lazyshell ps [path] [options]` | Tree of the running sessions under **every** daemon (or only the project at `path`): PID, CPU, memory, listening ports and command ([options](#ps-options)). |
 | `lazyshell start\|stop\|restart <name> [-g]` | Act on a session, or a group with `-g`. |
 | `lazyshell kill [-a]` | Stop every running session of the project (`-a`: of all projects). |
 | `lazyshell logs <name> [-f] [-n N] [--raw]` | Print the output as plain text; `-f` follows, `-n` limits to the last N lines, `--raw` keeps ANSI sequences. |
@@ -262,6 +262,25 @@ the current directory.
 | `lazyshell daemon [--auto-exit]` | Run the daemon in the foreground (the TUI normally spawns it). |
 
 `logs` and `env` give scripts and AI agents a way to read a session without a terminal.
+
+### `ps` options
+
+Unlike the other commands, `ps` without a `path` shows every project. Memory and ports are
+session totals.
+
+| Option | Effect |
+|---|---|
+| `-a`, `--all` | Also list every sub-process, each with its own memory and ports. |
+| `-l`, `--long` | Add the group and uptime of each session. |
+| `--port <PORT>` | Only the sessions listening on this TCP port; exit code 1 if there is none. |
+| `--sort cpu\|mem` | Greediest sessions first, within each daemon. |
+| `--no-trunc` | Do not cut commands to the terminal width (they are never cut when piped). |
+| `--json` | JSON with every field, whatever `-l` says; `-a` adds the `children` of each process. |
+
+`--json` prints a list of daemons (`pid`, `folder`, `sessions`). A session has `name`, `group`,
+`uptime_secs`, `cpu_percent`, `memory_bytes` and `ports` (session totals), and its root
+`process` (`pid`, `memory_bytes`, `ports`, `command`). The first four may be `null`, and always
+are for a daemon of another protocol version.
 
 ## How it works
 

@@ -26,7 +26,7 @@ the current directory.</p>
 <tr><th>Command</th><th>Description</th></tr>
 <tr><td><code>lazyshell [path]</code></td><td>Open the TUI (starts the daemon if a <code>lazyshell.yml</code> is found; from outside a project, attaches to a running daemon).</td></tr>
 <tr><td><code>lazyshell status</code></td><td>Sessions of the project: group, state, PID, CPU, memory, listening ports.</td></tr>
-<tr><td><code>lazyshell ps [-a]</code></td><td>Tree of the running sessions under <strong>every</strong> daemon: PID, CPU, memory, listening ports and command. Memory and ports are session totals; <code>-a</code> also lists every sub-process, each with its own.</td></tr>
+<tr><td><code>lazyshell ps [path] [options]</code></td><td>Tree of the running sessions under <strong>every</strong> daemon (or only the project at <code>path</code>): PID, CPU, memory, listening ports and command (<a href="#ps-options">options</a>).</td></tr>
 <tr><td><code>lazyshell start|stop|restart &lt;name&gt; [-g]</code></td><td>Act on a session, or a group with <code>-g</code>.</td></tr>
 <tr><td><code>lazyshell kill [-a]</code></td><td>Stop every running session of the project (<code>-a</code>: of all projects).</td></tr>
 <tr><td><code>lazyshell logs &lt;name&gt; [-f] [-n N] [--raw]</code></td><td>Print the output as plain text; <code>-f</code> follows, <code>-n</code> limits to the last N lines, <code>--raw</code> keeps ANSI sequences.</td></tr>
@@ -37,6 +37,23 @@ the current directory.</p>
 <tr><td><code>lazyshell update [--version TAG]</code></td><td>Update to the latest release (re-runs the install script in place).</td></tr>
 <tr><td><code>lazyshell daemon [--auto-exit]</code></td><td>Run the daemon in the foreground (the TUI normally spawns it).</td></tr>
 </table>
+<h2 id="ps-options"><code>ps</code> options</h2>
+<p>Unlike the other commands, <code>ps</code> without a <code>path</code> shows every project. Memory and ports are
+session totals.</p>
+<table>
+<tr><th>Option</th><th>Effect</th></tr>
+<tr><td><code>-a</code>, <code>--all</code></td><td>Also list every sub-process, each with its own memory and ports.</td></tr>
+<tr><td><code>-l</code>, <code>--long</code></td><td>Add the group and uptime of each session.</td></tr>
+<tr><td><code>--port &lt;PORT&gt;</code></td><td>Only the sessions listening on this TCP port; exit code 1 if there is none.</td></tr>
+<tr><td><code>--sort cpu|mem</code></td><td>Greediest sessions first, within each daemon.</td></tr>
+<tr><td><code>--no-trunc</code></td><td>Do not cut commands to the terminal width (they are never cut when piped).</td></tr>
+<tr><td><code>--json</code></td><td>JSON with every field, whatever <code>-l</code> says; <code>-a</code> adds the <code>children</code> of each process.</td></tr>
+</table>
+<p><code>--json</code> prints a list of daemons (<code>pid</code>, <code>folder</code>, <code>sessions</code>). A session has
+<code>name</code>, <code>group</code>, <code>uptime_secs</code>, <code>cpu_percent</code>, <code>memory_bytes</code> and
+<code>ports</code> (session totals), and its root <code>process</code> (<code>pid</code>, <code>memory_bytes</code>,
+<code>ports</code>, <code>command</code>). The first four may be <code>null</code>, and always are for a daemon of another
+protocol version.</p>
 <h2>Examples</h2>
 <pre><code>lazyshell up                  # start the daemon, no TUI
 lazyshell start api           # start one session
