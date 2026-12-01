@@ -5,7 +5,8 @@
 //! La liste vient du système et non de la config : le daemon n'est interrogé que pour le nom
 //! et le CPU de ses sessions. Sans réponse (protocole d'une autre version), l'arbre reste complet.
 //!
-//! Trois temps : interroger les daemons, construire la vue à partir des processus, l'afficher.
+//! Trois temps : interroger les daemons, construire la vue à partir des processus, l'afficher en
+//! texte ou en JSON.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{IsTerminal, Write};
@@ -14,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Result, bail};
+use serde::Serialize;
 
 use crate::app::format_duration;
 use crate::client::Client;
@@ -40,6 +42,9 @@ pub struct Options {
     /// Ne coupe pas les commandes à la largeur du terminal.
     #[arg(long)]
     no_trunc: bool,
+    /// Sortie JSON, avec tous les champs, pour un script ou un agent.
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -75,12 +80,15 @@ struct System<'a> {
     ports: &'a dyn Fn(&[u32]) -> Vec<u16>,
 }
 
+/// Les trois vues sont aussi le format de `--json` : renommer un champ casse les scripts.
+#[derive(Serialize)]
 struct DaemonView {
     pid: u32,
     folder: PathBuf,
     sessions: Vec<SessionView>,
 }
 
+#[derive(Serialize)]
 struct SessionView {
     name: Option<String>,
     group: Option<String>,
@@ -94,12 +102,14 @@ struct SessionView {
 }
 
 /// Un processus, avec sa seule consommation.
+#[derive(Serialize)]
 struct ProcessView {
     pid: u32,
     memory_bytes: u64,
     ports: Vec<u16>,
     command: Vec<String>,
     /// `None` quand les sous-processus ne sont pas demandés.
+    #[serde(skip_serializing_if = "Option::is_none")]
     children: Option<Vec<ProcessView>>,
 }
 
@@ -174,14 +184,12 @@ pub fn print(options: Options) -> Result<()> {
     let mut views = collect(&found, &system, options.all);
     if let Some(port) = options.port {
         keep_port(&mut views, port);
-        if views.is_empty() {
-            bail!("{}", i18n::no_session_on_port(port));
-        }
     }
-
     if let Some(by) = options.sort {
         sort_sessions(&mut views, by);
     }
+    // Comme `lsof`, un port que personne n'écoute est un échec ; en JSON, après la liste vide.
+    let unused_port = options.port.filter(|_| views.is_empty());
 
     let mut out = std::io::stdout().lock();
     // Seul un terminal limite la largeur : un script reçoit les commandes entières.
@@ -193,7 +201,11 @@ pub fn print(options: Options) -> Result<()> {
             .map(|(columns, _)| usize::from(columns))
             .filter(|&columns| columns > 0)
     };
-    let lines = if views.is_empty() {
+    let lines = if options.json {
+        vec![serde_json::to_string_pretty(&views)?]
+    } else if unused_port.is_some() {
+        Vec::new()
+    } else if views.is_empty() {
         vec![i18n::no_active_daemon().to_string()]
     } else {
         render(&views, options.long, width)
@@ -203,6 +215,9 @@ pub fn print(options: Options) -> Result<()> {
         if writeln!(out, "{line}").is_err() {
             break;
         }
+    }
+    if let Some(port) = unused_port {
+        bail!("{}", i18n::no_session_on_port(port));
     }
     Ok(())
 }
@@ -762,6 +777,54 @@ mod tests {
         assert_eq!(command(Some(48)), "serveur --t…");
         // Terminal trop étroit : la commande disparaît, le reste tient.
         assert_eq!(command(Some(10)), "");
+    }
+
+    #[test]
+    fn json_keeps_the_same_fields_with_or_without_sub_processes() {
+        let processes = [process(200, 100, 200), process(201, 200, 200)];
+        let json = |all| {
+            let views = view(daemon(&[(200, "api")]), &processes, all, |pids| {
+                if pids.contains(&201) {
+                    vec![3000]
+                } else {
+                    Vec::new()
+                }
+            });
+            serde_json::to_value(&views).unwrap()
+        };
+        let mut expected = serde_json::json!([{
+            "pid": 100,
+            "folder": "/srv/demo",
+            "sessions": [{
+                "name": "api",
+                "group": "back",
+                "uptime_secs": 75,
+                "cpu_percent": 1.5,
+                "memory_bytes": 2048,
+                "ports": [3000],
+                "process": {
+                    "pid": 200,
+                    "memory_bytes": 1024,
+                    "ports": [],
+                    "command": ["cmd200"],
+                },
+            }],
+        }]);
+        assert_eq!(json(false), expected);
+        expected[0]["sessions"][0]["process"]["children"] = serde_json::json!([{
+            "pid": 201,
+            "memory_bytes": 1024,
+            "ports": [3000],
+            "command": ["cmd201"],
+            "children": [],
+        }]);
+        assert_eq!(json(true), expected);
+
+        let silent = view(silent_daemon(), &processes, false, |_| Vec::new());
+        let session = &serde_json::to_value(&silent).unwrap()[0]["sessions"][0];
+        for key in ["name", "group", "uptime_secs", "cpu_percent"] {
+            assert!(session.get(key).unwrap().is_null(), "{key}");
+        }
     }
 
     #[test]
