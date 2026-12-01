@@ -20,6 +20,17 @@ const EXITED_GRACE: Duration = Duration::from_secs(1);
 /// rien à faire ; sinon il tourne jusqu'à `lazyshell down`.
 /// Renvoie `true` si un daemon a été lancé, `false` s'il tournait déjà.
 pub fn ensure_daemon(config_file: &Path, socket: &Path, auto_exit: bool) -> Result<bool> {
+    ensure_daemon_with(&std::env::current_exe()?, config_file, socket, auto_exit)
+}
+
+/// Comme `ensure_daemon`, avec le binaire à lancer : après une mise à jour, `current_exe`
+/// désigne l'ancien fichier, supprimé.
+pub fn ensure_daemon_with(
+    exe: &Path,
+    config_file: &Path,
+    socket: &Path,
+    auto_exit: bool,
+) -> Result<bool> {
     if is_up(socket) {
         return Ok(false);
     }
@@ -32,7 +43,7 @@ pub fn ensure_daemon(config_file: &Path, socket: &Path, auto_exit: bool) -> Resu
         .append(true)
         .open(&log_path)
         .with_context(|| i18n::log_open_failed(&log_path))?;
-    let mut command = Command::new(std::env::current_exe()?);
+    let mut command = Command::new(exe);
     command.arg("daemon");
     if auto_exit {
         command.arg("--auto-exit");

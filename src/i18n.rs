@@ -262,6 +262,10 @@ pub fn daemon_started() -> &'static str {
     pick_static("démarré", "started")
 }
 
+pub fn session_started() -> &'static str {
+    pick_static("démarrée", "started")
+}
+
 pub fn daemon_already_running() -> &'static str {
     pick_static("déjà lancé", "already running")
 }

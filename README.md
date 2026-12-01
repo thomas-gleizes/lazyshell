@@ -264,7 +264,7 @@ the current directory.
 | `lazyshell up` | Start the daemon in the background, without the TUI (runs until `down`). |
 | `lazyshell down` | Stop all sessions, then the daemon. |
 | `lazyshell shutdown` | Stop **every** daemon of every project, with their sessions (`kill -a` stops the sessions but leaves the daemons running). |
-| `lazyshell update [--version TAG]` | Update to the latest release (re-runs the install script in place). Running daemons keep the old version until `down` then `up`. |
+| `lazyshell update [--version TAG] [-f] [--check]` | Update to the latest release (runs the install script of that release). Fails if the target version is not newer than the installed one, if the release has no archive for this system, or if a daemon is running. `-f`, `--force` overrides the version checks and stops **every** daemon, then restarts them with their running sessions; it is refused from inside a lazyshell session. `--check` only tells whether a newer version exists. |
 | `lazyshell daemon [--auto-exit]` | Run the daemon in the foreground (the TUI normally spawns it). |
 
 `logs` and `env` give scripts and AI agents a way to read a session without a terminal.

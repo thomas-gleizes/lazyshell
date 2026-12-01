@@ -412,6 +412,112 @@ pub fn update_failed() -> &'static str {
     pick_static("échec de la mise à jour", "update failed")
 }
 
+pub fn curl_not_found(err: &dyn Display) -> String {
+    pick(
+        format!("curl introuvable : {err}"),
+        format!("curl not found: {err}"),
+    )
+}
+
+pub fn download_failed(url: &str) -> String {
+    pick(
+        format!("téléchargement impossible : {url}"),
+        format!("download failed: {url}"),
+    )
+}
+
+pub fn latest_release_unknown(url: &str) -> String {
+    pick(
+        format!("dernière release introuvable : {url}"),
+        format!("cannot find the latest release: {url}"),
+    )
+}
+
+pub fn invalid_version(version: &str) -> String {
+    pick(
+        format!("version illisible : {version} (attendu : v1.2.3)"),
+        format!("unreadable version: {version} (expected: v1.2.3)"),
+    )
+}
+
+pub fn already_up_to_date(current: &str) -> String {
+    pick(
+        format!("la version {current} est déjà installée"),
+        format!("version {current} is already installed"),
+    )
+}
+
+pub fn downgrade(current: &str, target: &str) -> String {
+    pick(
+        format!("{target} est plus ancienne que la version installée ({current})"),
+        format!("{target} is older than the installed version ({current})"),
+    )
+}
+
+pub fn use_force(error: &str) -> String {
+    pick(
+        format!("{error} (--force pour passer outre)"),
+        format!("{error} (use --force to override)"),
+    )
+}
+
+pub fn ignored_by_force(error: &str) -> String {
+    pick(
+        format!("ignoré (--force) : {error}"),
+        format!("ignored (--force): {error}"),
+    )
+}
+
+pub fn daemons_running(daemons: &[String]) -> String {
+    let daemons = daemons.join(", ");
+    pick(
+        format!("des daemons tournent : {daemons}"),
+        format!("daemons are running: {daemons}"),
+    )
+}
+
+pub fn update_from_session() -> &'static str {
+    pick_static(
+        "impossible depuis une session lazyshell : arrêter son daemon interromprait la mise à jour ; relance la commande hors de lazyshell",
+        "not possible from a lazyshell session: stopping its daemon would interrupt the update; run the command outside lazyshell",
+    )
+}
+
+pub fn update_available(current: &str, target: &str) -> String {
+    pick(
+        format!("version {target} disponible (installée : {current})"),
+        format!("version {target} is available (installed: {current})"),
+    )
+}
+
+pub fn archive_not_published(archive: &str, url: &str) -> String {
+    pick(
+        format!("{archive} absente de la release : {url}"),
+        format!("{archive} is not part of the release: {url}"),
+    )
+}
+
+pub fn using_main_script(tag: &str) -> String {
+    pick(
+        format!("{tag} n'a pas de script d'installation : celui de main est utilisé"),
+        format!("{tag} has no install script: using the one from main"),
+    )
+}
+
+pub fn sessions_unknown(config: &str) -> String {
+    pick(
+        format!("{config} : sessions inconnues, seul le daemon sera relancé"),
+        format!("{config}: unknown sessions, only the daemon will be restarted"),
+    )
+}
+
+pub fn restart_failed(what: &str) -> String {
+    pick(
+        format!("non relancé : {what}"),
+        format!("not restarted: {what}"),
+    )
+}
+
 // --- Journal du daemon ---
 
 pub fn log_daemon_started(pid: u32, socket: &Path) -> String {

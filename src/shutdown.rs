@@ -11,18 +11,20 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, bail};
 
 use crate::client::Client;
-use crate::{KILL_WAIT, daemon, display_path, i18n, paths, ps, step};
+use crate::daemon::State;
+use crate::{KILL_WAIT, daemon, display_path, i18n, is_active, paths, ps, step};
 
 /// Attente maximale des noms de sessions : un daemon figé ne doit pas bloquer l'arrêt des autres.
 const ASK_WAIT: Duration = Duration::from_secs(2);
 
-struct Target {
-    pid: u32,
-    config: PathBuf,
+pub struct Target {
+    pub pid: u32,
+    pub config: PathBuf,
     socket: PathBuf,
 }
 
-pub fn run() -> Result<()> {
+/// Les daemons qui tournent, tous projets confondus.
+pub fn running() -> Result<Vec<Target>> {
     let mut targets = Vec::new();
     for (config, socket) in paths::known_daemons()? {
         if let Some(pid) = ps::daemon_pid(&socket) {
@@ -33,6 +35,49 @@ pub fn run() -> Result<()> {
             });
         }
     }
+    Ok(targets)
+}
+
+/// De quoi relancer un daemon après son arrêt.
+pub struct Snapshot {
+    pub config: PathBuf,
+    pub socket: PathBuf,
+    pub auto_exit: bool,
+    /// Sessions lancées ou en attente de l'être ; `None` si le daemon ne les donne pas.
+    pub sessions: Option<Vec<String>>,
+}
+
+/// À prendre avant l'arrêt.
+pub fn snapshot(target: &Target) -> Snapshot {
+    let sessions = Client::connect_within(&target.socket, Some(ASK_WAIT))
+        .and_then(|mut client| client.list())
+        .ok()
+        .map(|infos| {
+            infos
+                .into_iter()
+                .filter(|info| is_active(info) && info.state != State::Stopping)
+                .map(|info| info.name)
+                .collect()
+        });
+    Snapshot {
+        config: target.config.clone(),
+        socket: target.socket.clone(),
+        auto_exit: daemon::command_line(target.pid)
+            .iter()
+            .any(|arg| arg == "--auto-exit"),
+        sessions,
+    }
+}
+
+/// Vrai si la commande tourne dans une session d'un de ces daemons : les arrêter l'arrêterait
+/// aussi, avant qu'elle ait fini.
+pub fn hosted_by(targets: &[Target]) -> bool {
+    let own = parent_of_own_session();
+    targets.iter().any(|target| Some(target.pid) == own)
+}
+
+pub fn run() -> Result<()> {
+    let mut targets = running()?;
     if targets.is_empty() {
         println!("{}", i18n::no_active_daemon());
         return Ok(());

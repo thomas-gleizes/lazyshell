@@ -13,6 +13,7 @@ mod ps;
 mod search;
 mod settings;
 mod shutdown;
+mod update;
 
 use std::io::{ErrorKind, Write};
 use std::path::PathBuf;
@@ -30,9 +31,6 @@ use i18n::help;
 const KILL_WAIT: Duration = Duration::from_secs(15);
 /// Largeur minimale de la colonne d'état de `status`.
 const STATE_WIDTH: usize = 16;
-
-const INSTALL_SCRIPT_URL: &str =
-    "https://raw.githubusercontent.com/thomas-gleizes/lazyshell/main/install.sh";
 
 #[derive(Parser)]
 #[command(
@@ -118,6 +116,10 @@ enum Cli {
     Update {
         #[arg(long, value_name = "TAG", help = help::update_version())]
         version: Option<String>,
+        #[arg(short, long, help = help::update_force())]
+        force: bool,
+        #[arg(long, conflicts_with = "force", help = help::update_check())]
+        check: bool,
     },
     // Remplace la sous-commande `help` de clap, qui ne se traduit pas.
     #[command(about = help::help())]
@@ -200,7 +202,17 @@ fn run() -> Result<()> {
         Cli::Up { path } => up(path),
         Cli::Down { path } => down(path),
         Cli::Shutdown => shutdown::run(),
-        Cli::Update { version } => update(version),
+        Cli::Update {
+            version,
+            force,
+            check,
+        } => {
+            if check {
+                update::check(version)
+            } else {
+                update::run(version, force)
+            }
+        }
         Cli::Logs {
             name,
             path,
@@ -355,29 +367,6 @@ fn logs(
         if !follow {
             break;
         }
-    }
-    Ok(())
-}
-
-/// Réinstalle le binaire courant depuis la release GitHub via `install.sh`.
-/// Les daemons déjà lancés gardent l'ancienne version jusqu'à `down` puis `up`.
-fn update(version: Option<String>) -> Result<()> {
-    let exe = std::env::current_exe()?.canonicalize()?;
-    let dir = exe
-        .parent()
-        .ok_or_else(|| anyhow::anyhow!(i18n::exe_dir_not_found()))?;
-    let mut cmd = std::process::Command::new("sh");
-    cmd.arg("-c")
-        .arg(format!("curl -fsSL {INSTALL_SCRIPT_URL} | sh"))
-        .env("LAZYSHELL_INSTALL_DIR", dir);
-    if let Some(version) = version {
-        cmd.env("LAZYSHELL_VERSION", version);
-    }
-    let status = cmd
-        .status()
-        .map_err(|err| anyhow::anyhow!(i18n::sh_not_found(&err)))?;
-    if !status.success() {
-        bail!(i18n::update_failed());
     }
     Ok(())
 }

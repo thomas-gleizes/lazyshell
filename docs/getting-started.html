@@ -36,9 +36,12 @@ cd lazyshell
 cargo install --path .
 lazyshell --help</code></pre>
 <h3>Update</h3>
-<pre><code>lazyshell update                 # latest release
-lazyshell update --version v0.2.0</code></pre>
-<p>Running daemons keep the old version until you run <code>lazyshell down</code> then <code>lazyshell up</code>.</p>
+<pre><code>lazyshell update --check               # is there a newer release?
+lazyshell update                       # latest release
+lazyshell update --version v2.6.1 -f   # reinstall or go back to a given release</code></pre>
+<p>The update fails if the target version is not newer than the installed one, or if a daemon is running: run
+<code>lazyshell shutdown</code> first, or pass <code>-f</code> to override the version checks, stop every daemon and
+restart them with their running sessions.</p>
 <h2>Quick start</h2>
 <p>Create a <code>lazyshell.yml</code> at the root of your project:</p>
 <pre><code>sessions:

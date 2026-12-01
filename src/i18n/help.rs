@@ -279,6 +279,20 @@ pub fn update_version() -> &'static str {
     )
 }
 
+pub fn update_force() -> &'static str {
+    pick_static(
+        "Ignore les contrôles de version ; arrête tous les daemons, puis les relance",
+        "Ignore version checks; stop every daemon, then restart them",
+    )
+}
+
+pub fn update_check() -> &'static str {
+    pick_static(
+        "Indique seulement si une version plus récente existe, sans rien installer",
+        "Only tell whether a newer version exists, without installing anything",
+    )
+}
+
 pub fn help() -> &'static str {
     pick_static(
         "Affiche l'aide de lazyshell ou d'une commande",
