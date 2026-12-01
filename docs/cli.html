@@ -26,7 +26,7 @@ the current directory.</p>
 <tr><th>Command</th><th>Description</th></tr>
 <tr><td><code>lazyshell [path]</code></td><td>Open the TUI (starts the daemon if a <code>lazyshell.yml</code> is found; from outside a project, attaches to a running daemon).</td></tr>
 <tr><td><code>lazyshell status</code></td><td>Sessions of the project: group, state, PID, CPU, memory, listening ports.</td></tr>
-<tr><td><code>lazyshell ps</code></td><td>Tree of the running processes under <strong>every</strong> daemon: PID, CPU (per session), memory, listening ports and command.</td></tr>
+<tr><td><code>lazyshell ps [-a]</code></td><td>Tree of the running sessions under <strong>every</strong> daemon: PID, CPU, memory, listening ports and command. Memory and ports are session totals; <code>-a</code> also lists every sub-process, each with its own.</td></tr>
 <tr><td><code>lazyshell start|stop|restart &lt;name&gt; [-g]</code></td><td>Act on a session, or a group with <code>-g</code>.</td></tr>
 <tr><td><code>lazyshell kill [-a]</code></td><td>Stop every running session of the project (<code>-a</code>: of all projects).</td></tr>
 <tr><td><code>lazyshell logs &lt;name&gt; [-f] [-n N] [--raw]</code></td><td>Print the output as plain text; <code>-f</code> follows, <code>-n</code> limits to the last N lines, <code>--raw</code> keeps ANSI sequences.</td></tr>
