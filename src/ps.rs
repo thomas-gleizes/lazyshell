@@ -12,7 +12,7 @@ use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 
 use crate::client::Client;
 use crate::config::Config;
@@ -26,6 +26,9 @@ pub struct Options {
     /// Affiche aussi tous les sous-processus des sessions.
     #[arg(short, long)]
     all: bool,
+    /// N'affiche que les sessions qui écoutent sur ce port TCP (code de sortie 1 sinon).
+    #[arg(long, value_name = "PORT", value_parser = clap::value_parser!(u16).range(1..))]
+    port: Option<u16>,
 }
 
 /// Un daemon actif, et ce qu'il dit de lui.
@@ -135,17 +138,25 @@ pub fn print(options: Options) -> Result<()> {
         Client::connect(socket)?;
     }
 
+    let processes = daemon::processes();
+    let system = System {
+        processes: &processes,
+        command: &daemon::command_line,
+        ports: &daemon::listening_ports,
+    };
+    let mut views = collect(&found, &system, options.all);
+    if let Some(port) = options.port {
+        keep_port(&mut views, port);
+        if views.is_empty() {
+            bail!("{}", i18n::no_session_on_port(port));
+        }
+    }
+
     let mut out = std::io::stdout().lock();
-    let lines = if found.is_empty() {
+    let lines = if views.is_empty() {
         vec![i18n::no_active_daemon().to_string()]
     } else {
-        let processes = daemon::processes();
-        let system = System {
-            processes: &processes,
-            command: &daemon::command_line,
-            ports: &daemon::listening_ports,
-        };
-        render(&collect(&found, &system, options.all))
+        render(&views)
     };
     for line in lines {
         // `lazyshell ps | head` : le lecteur est parti, ce n'est pas une erreur.
@@ -198,6 +209,16 @@ fn collect(daemons: &[Daemon], system: &System, all: bool) -> Vec<DaemonView> {
                 .collect(),
         })
         .collect()
+}
+
+/// Ne garde que les sessions qui écoutent sur `port`, et les daemons qui en ont.
+fn keep_port(daemons: &mut Vec<DaemonView>, port: u16) {
+    for daemon in daemons.iter_mut() {
+        daemon
+            .sessions
+            .retain(|session| session.ports.contains(&port));
+    }
+    daemons.retain(|daemon| !daemon.sessions.is_empty());
 }
 
 /// Les processus racines des sessions : ceux qu'annonce le daemon, dans son ordre. S'il ne
@@ -543,6 +564,35 @@ mod tests {
                 "└─ web 238   1.5%   1.0 KiB  -      cmd238",
             ]
         );
+    }
+
+    #[test]
+    fn keeps_only_the_sessions_listening_on_the_port() {
+        let processes = [
+            process(200, 100, 200),
+            process(201, 200, 200),
+            process(210, 100, 210),
+        ];
+        // Le port est ouvert par un sous-processus de `api`.
+        let listening = |pids: &[u32]| {
+            if pids.contains(&201) {
+                vec![3000]
+            } else {
+                Vec::new()
+            }
+        };
+        let sessions = daemon(&[(200, "api"), (210, "web")]);
+        let mut views = view(sessions, &processes, false, listening);
+        keep_port(&mut views, 3000);
+        assert_eq!(
+            render(&views)[1..],
+            [
+                "daemon 100  /srv/demo",
+                "└─ api 200   1.5%   2.0 KiB  3000   cmd200"
+            ]
+        );
+        keep_port(&mut views, 4000);
+        assert!(views.is_empty());
     }
 
     #[test]

@@ -170,6 +170,13 @@ pub fn no_active_daemon() -> &'static str {
     pick_static("aucun daemon actif", "no active daemon")
 }
 
+pub fn no_session_on_port(port: u16) -> String {
+    pick(
+        format!("aucune session n'écoute sur le port {port}"),
+        format!("no session listening on port {port}"),
+    )
+}
+
 /// Mention d'un daemon qui ne fait tourner aucune session.
 pub fn no_process() -> &'static str {
     pick_static("aucun processus", "no process")
