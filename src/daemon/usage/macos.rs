@@ -15,7 +15,7 @@ use libproc::proc_pid::{listpidinfo, pidinfo};
 use libproc::processes::{ProcFilter, pids_by_type};
 use libproc::task_info::TaskInfo;
 
-use super::Totals;
+use super::{Process, Totals};
 
 /// Marge sur le nombre de descripteurs annoncé, qui peut bouger entre deux appels.
 const FD_SLACK: usize = 16;
@@ -91,6 +91,97 @@ pub fn session_totals(session_id: u32) -> Option<Totals> {
     })
 }
 
+/// État `SZOMB` de `pbi_status` : processus terminé, pas encore récolté.
+const ZOMBIE: u32 = 5;
+
+/// Tous les processus lisibles par l'utilisateur ; vide si la liste est illisible.
+pub fn processes() -> Vec<Process> {
+    pids_by_type(ProcFilter::All)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|pid| {
+            let info = pidinfo::<BSDInfo>(pid as i32, 0).ok()?;
+            if info.pbi_status == ZOMBIE {
+                return None;
+            }
+            // À défaut de session lisible, le groupe : un shell de session mène les deux.
+            let sid = unsafe { libc::getsid(pid as i32) };
+            Some(Process {
+                pid,
+                ppid: info.pbi_ppid,
+                sid: u32::try_from(sid).unwrap_or(info.pbi_pgid),
+                memory_bytes: pidinfo::<TaskInfo>(pid as i32, 0)
+                    .map_or(0, |task| task.pti_resident_size),
+            })
+        })
+        .collect()
+}
+
+/// Arguments d'un processus (`sysctl KERN_PROCARGS2`) ; à défaut son nom entre crochets.
+/// Vide s'il n'existe plus.
+pub fn command_line(pid: u32) -> Vec<String> {
+    if let Some(args) = process_args(pid) {
+        return args;
+    }
+    match libproc::proc_pid::name(pid as i32) {
+        Ok(name) => vec![format!("[{name}]")],
+        Err(_) => Vec::new(),
+    }
+}
+
+fn process_args(pid: u32) -> Option<Vec<String>> {
+    let mut max: libc::c_int = 0;
+    let mut size = std::mem::size_of_val(&max);
+    let mut mib = [libc::CTL_KERN, libc::KERN_ARGMAX];
+    // SAFETY: `max` et `size` décrivent le même tampon.
+    let status = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as libc::c_uint,
+            (&raw mut max).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    let mut buffer = vec![0u8; usize::try_from(max).ok()?];
+    let mut size = buffer.len();
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as libc::c_int];
+    // SAFETY: `size` est la taille de `buffer` ; le noyau n'écrit pas au-delà.
+    let status = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as libc::c_uint,
+            buffer.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    parse_args(buffer.get(..size)?)
+}
+
+/// Tampon de `KERN_PROCARGS2` : `argc`, le chemin de l'exécutable, des octets nuls de
+/// remplissage, puis les `argc` arguments, chacun terminé par un nul.
+fn parse_args(raw: &[u8]) -> Option<Vec<String>> {
+    let argc = i32::from_ne_bytes(raw.get(..4)?.try_into().ok()?);
+    let rest = &raw[4..];
+    let path_end = rest.iter().position(|&b| b == 0)?;
+    let start = path_end + rest[path_end..].iter().position(|&b| b != 0)?;
+    let args: Vec<String> = rest[start..]
+        .split(|&b| b == 0)
+        .take(usize::try_from(argc).ok()?)
+        .map(|arg| String::from_utf8_lossy(arg).into_owned())
+        .collect();
+    (!args.is_empty()).then_some(args)
+}
+
 /// Ports TCP en écoute ouverts par l'un des processus, triés.
 pub fn listening_ports(pids: &[u32]) -> Vec<u16> {
     let mut ports = Vec::new();
@@ -135,6 +226,22 @@ mod tests {
         let totals = session_totals(pid).unwrap();
         assert!(totals.rss_bytes > 0);
         assert!(totals.pids.contains(&pid));
+    }
+
+    #[test]
+    fn lists_the_current_process_with_its_arguments() {
+        let pid = std::process::id();
+        let own = processes().into_iter().find(|p| p.pid == pid).unwrap();
+        assert_eq!(own.sid, unsafe { libc::getsid(0) } as u32);
+        assert_eq!(command_line(pid), std::env::args().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn process_args_skip_the_path_and_the_padding() {
+        let mut raw = 2i32.to_ne_bytes().to_vec();
+        raw.extend_from_slice(b"/bin/sh\0\0\0sh\0a b\0HOME=/tmp\0");
+        assert_eq!(parse_args(&raw).unwrap(), ["sh", "a b"]);
+        assert_eq!(parse_args(&raw[..3]), None);
     }
 
     #[test]

@@ -8,6 +8,7 @@ mod launcher;
 mod paths;
 mod plain;
 mod protocol;
+mod ps;
 mod search;
 mod settings;
 
@@ -51,12 +52,8 @@ enum Cli {
     },
     /// Affiche l'état des sessions du daemon.
     Status { path: Option<PathBuf> },
-    /// Liste les sessions en cours de tous les daemons, avec leur config (comme `docker ps`).
-    Ps {
-        /// Inclut aussi les sessions arrêtées ou terminées.
-        #[arg(short, long)]
-        all: bool,
-    },
+    /// Affiche en arbre les processus en cours, sous chaque daemon actif.
+    Ps,
     /// Arrête toutes les sessions en cours d'une config (défaut : dossier courant).
     Kill {
         path: Option<PathBuf>,
@@ -155,7 +152,7 @@ fn run() -> Result<()> {
             let (config, base) = config::Config::load(&path)?;
             daemon::serve(&config, &base, &file, &socket, auto_exit, settings.output)
         }
-        Cli::Ps { all } => print_ps(all),
+        Cli::Ps => ps::print(),
         Cli::Kill { path, all } => kill(path, all),
         Cli::Status { path } => print_status(&mut connect(path)?),
         Cli::Start(t) => connect(t.path.clone())?.command(Command::Start(t.target())),
@@ -497,38 +494,6 @@ fn display_path(path: &std::path::Path) -> String {
         Some(rest) => format!("~/{}", rest.display()),
         None => path.display().to_string(),
     }
-}
-
-fn print_ps(all: bool) -> Result<()> {
-    let mut rows = Vec::new();
-    for (config, mut client) in live_daemons()? {
-        let config = display_path(&config);
-        for info in client.list()? {
-            if all || is_active(&info) {
-                rows.push((config.clone(), info));
-            }
-        }
-    }
-    if rows.is_empty() {
-        println!("{}", i18n::no_session_running());
-        return Ok(());
-    }
-    let width = rows
-        .iter()
-        .map(|(config, _)| config.chars().count())
-        .max()
-        .unwrap_or(0)
-        .max("CONFIG".len());
-    println!("{}", i18n::ps_header(width));
-    for (config, info) in rows {
-        println!(
-            "{config:<width$}  {:<14} {:<20} {}",
-            info.group,
-            info.name,
-            state_detail(&info)
-        );
-    }
-    Ok(())
 }
 
 /// Arrête les sessions en cours de la config visée (ou de toutes avec `--all`) et attend

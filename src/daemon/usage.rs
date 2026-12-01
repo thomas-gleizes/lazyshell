@@ -11,12 +11,16 @@ use serde::{Deserialize, Serialize};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-use linux::{listening_ports, session_totals};
+use linux::session_totals;
+#[cfg(target_os = "linux")]
+pub use linux::{command_line, listening_ports, processes};
 
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-use macos::{listening_ports, session_totals};
+use macos::session_totals;
+#[cfg(target_os = "macos")]
+pub use macos::{command_line, listening_ports, processes};
 
 /// Autres systèmes : pas de mesure (la TUI et `status` affichent alors `-`).
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -25,7 +29,17 @@ fn session_totals(_session_id: u32) -> Option<Totals> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn listening_ports(_pids: &[u32]) -> Vec<u16> {
+pub fn listening_ports(_pids: &[u32]) -> Vec<u16> {
+    Vec::new()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn processes() -> Vec<Process> {
+    Vec::new()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn command_line(_pid: u32) -> Vec<String> {
     Vec::new()
 }
 
@@ -41,6 +55,17 @@ pub struct Usage {
     pub memory_bytes: u64,
     /// Ports TCP en écoute ouverts par les processus de la session, triés.
     pub ports: Vec<u16>,
+}
+
+/// Un processus en cours, tel que le voit le système (les zombies n'en sont pas).
+#[derive(Debug, Clone, Copy)]
+pub struct Process {
+    pub pid: u32,
+    pub ppid: u32,
+    /// Identifiant de session système : le PID du processus qui la mène.
+    pub sid: u32,
+    /// Mémoire résidente (RSS), en octets.
+    pub memory_bytes: u64,
 }
 
 /// Cumul des processus d'une session.

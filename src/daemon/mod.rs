@@ -15,3 +15,4 @@ pub use manager::{Command, Manager, ReloadReport, SessionInfo, State, Target};
 pub use schedule::{Cause, Wait};
 pub use server::run as serve;
 pub use session::Subscription;
+pub use usage::{Process, command_line, listening_ports, processes};

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::fs;
 
-use super::Totals;
+use super::{Process, Totals};
 
 fn clock_ticks_per_second() -> f64 {
     (unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).max(1) as f64
@@ -13,29 +13,26 @@ fn page_size() -> u64 {
     (unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).max(1) as u64
 }
 
+/// Les champs de `/proc/<pid>/stat` de tous les processus visibles. `None` si `/proc` est illisible.
+fn stats() -> Option<impl Iterator<Item = (u32, Stat)>> {
+    Some(fs::read_dir("/proc").ok()?.flatten().filter_map(|entry| {
+        let pid = entry.file_name().to_str()?.parse().ok()?;
+        // Le processus peut disparaître entre la liste et la lecture : on l'ignore.
+        let stat = fs::read_to_string(entry.path().join("stat")).ok()?;
+        Some((pid, parse_stat(&stat)?))
+    }))
+}
+
 /// Cumule tous les processus de la session. `None` si `/proc` est illisible.
 pub fn session_totals(session_id: u32) -> Option<Totals> {
     let mut ticks = 0;
     let mut rss_pages = 0;
     let mut pids = Vec::new();
-    for entry in fs::read_dir("/proc").ok()?.flatten() {
-        let name = entry.file_name();
-        if !name
-            .to_str()
-            .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
-        {
-            continue;
-        }
-        // Le processus peut disparaître entre la liste et la lecture : on l'ignore.
-        let Ok(stat) = fs::read_to_string(entry.path().join("stat")) else {
-            continue;
-        };
-        if let Some((sid, cpu, pages)) = parse_stat(&stat)
-            && sid == session_id
-        {
-            ticks += cpu;
-            rss_pages += pages;
-            pids.extend(name.to_str().and_then(|n| n.parse::<u32>().ok()));
+    for (pid, stat) in stats()? {
+        if stat.sid == session_id {
+            ticks += stat.cpu_ticks;
+            rss_pages += stat.rss_pages;
+            pids.push(pid);
         }
     }
     Some(Totals {
@@ -43,6 +40,44 @@ pub fn session_totals(session_id: u32) -> Option<Totals> {
         rss_bytes: rss_pages * page_size(),
         pids,
     })
+}
+
+/// Tous les processus en cours ; vide si `/proc` est illisible.
+pub fn processes() -> Vec<Process> {
+    let page_size = page_size();
+    stats()
+        .into_iter()
+        .flatten()
+        .filter(|(_, stat)| !stat.zombie)
+        .map(|(pid, stat)| Process {
+            pid,
+            ppid: stat.ppid,
+            sid: stat.sid,
+            memory_bytes: stat.rss_pages * page_size,
+        })
+        .collect()
+}
+
+/// Arguments d'un processus ; à défaut (thread noyau), son nom entre crochets. Vide s'il
+/// n'existe plus.
+pub fn command_line(pid: u32) -> Vec<String> {
+    let args = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    if !args.is_empty() {
+        return parse_cmdline(&args);
+    }
+    match fs::read_to_string(format!("/proc/{pid}/comm")) {
+        Ok(name) => vec![format!("[{}]", name.trim_end())],
+        Err(_) => Vec::new(),
+    }
+}
+
+/// `/proc/<pid>/cmdline` : chaque argument est terminé par un octet nul.
+fn parse_cmdline(raw: &[u8]) -> Vec<String> {
+    raw.strip_suffix(b"\0")
+        .unwrap_or(raw)
+        .split(|&b| b == 0)
+        .map(|arg| String::from_utf8_lossy(arg).into_owned())
+        .collect()
 }
 
 /// Ports TCP en écoute dont la socket appartient à l'un des processus. On retrouve le
@@ -94,16 +129,32 @@ fn parse_listener(line: &str) -> Option<(u64, u16)> {
     Some((fields.get(9)?.parse().ok()?, port))
 }
 
-/// Extrait (session, utime + stime, rss) d'une ligne de `/proc/<pid>/stat`. Le nom du
-/// processus est entre parenthèses et peut contenir des espaces : on coupe après la dernière.
-fn parse_stat(stat: &str) -> Option<(u32, u64, u64)> {
+/// Ce qu'on retient d'une ligne de `/proc/<pid>/stat`.
+#[derive(Debug, PartialEq)]
+struct Stat {
+    zombie: bool,
+    ppid: u32,
+    sid: u32,
+    /// Temps CPU utilisateur + système, en tops d'horloge.
+    cpu_ticks: u64,
+    rss_pages: u64,
+}
+
+/// Le nom du processus est entre parenthèses et peut contenir des espaces : on coupe après la
+/// dernière.
+fn parse_stat(stat: &str) -> Option<Stat> {
     let rest = &stat[stat.rfind(')')? + 1..];
     let fields: Vec<&str> = rest.split_whitespace().collect();
-    let session = fields.get(3)?.parse().ok()?;
     let utime: u64 = fields.get(11)?.parse().ok()?;
     let stime: u64 = fields.get(12)?.parse().ok()?;
     let rss: i64 = fields.get(21)?.parse().ok()?;
-    Some((session, utime + stime, rss.max(0) as u64))
+    Some(Stat {
+        zombie: *fields.first()? == "Z",
+        ppid: fields.get(1)?.parse().ok()?,
+        sid: fields.get(3)?.parse().ok()?,
+        cpu_ticks: utime + stime,
+        rss_pages: rss.max(0) as u64,
+    })
 }
 
 #[cfg(test)]
@@ -113,7 +164,28 @@ mod tests {
     #[test]
     fn parse_stat_handles_spaces_in_the_name() {
         let line = "1234 (my (odd) app) S 1 1234 1234 34816 1234 4194560 100 0 0 0 7 5 0 0 20 0 1 0 100 1000000 250 18446744073709551615";
-        assert_eq!(parse_stat(line), Some((1234, 12, 250)));
+        let expected = Stat {
+            zombie: false,
+            ppid: 1,
+            sid: 1234,
+            cpu_ticks: 12,
+            rss_pages: 250,
+        };
+        assert_eq!(parse_stat(line), Some(expected));
+    }
+
+    #[test]
+    fn lists_the_current_process_with_its_arguments() {
+        let pid = std::process::id();
+        let own = processes().into_iter().find(|p| p.pid == pid).unwrap();
+        assert_eq!(own.sid, unsafe { libc::getsid(0) } as u32);
+        assert_eq!(own.ppid, std::os::unix::process::parent_id());
+        assert_eq!(command_line(pid), std::env::args().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn cmdline_arguments_are_nul_terminated() {
+        assert_eq!(parse_cmdline(b"sh\0-c\0a b\0\0"), ["sh", "-c", "a b", ""]);
     }
 
     #[test]

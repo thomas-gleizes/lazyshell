@@ -166,15 +166,30 @@ pub fn no_daemon_running() -> &'static str {
     )
 }
 
-pub fn ps_header(config_width: usize) -> String {
+pub fn no_active_daemon() -> &'static str {
+    pick_static("aucun daemon actif", "no active daemon")
+}
+
+/// Mention d'un daemon qui ne fait tourner aucune session.
+pub fn no_process() -> &'static str {
+    pick_static("aucun processus", "no process")
+}
+
+/// Titre de la colonne de l'arbre de `ps`.
+pub fn ps_process_column() -> &'static str {
+    pick_static("PROCESSUS", "PROCESS")
+}
+
+pub fn ps_header(process_width: usize, ports_width: usize) -> String {
+    let process = ps_process_column();
     pick(
         format!(
-            "{:<config_width$}  {:<14} {:<20} ÉTAT",
-            "CONFIG", "GROUPE", "SESSION"
+            "{process:<process_width$} {:>6} {:>9}  {:<ports_width$}  COMMANDE",
+            "CPU", "MÉMOIRE", "PORTS"
         ),
         format!(
-            "{:<config_width$}  {:<14} {:<20} STATE",
-            "CONFIG", "GROUP", "SESSION"
+            "{process:<process_width$} {:>6} {:>9}  {:<ports_width$}  COMMAND",
+            "CPU", "MEMORY", "PORTS"
         ),
     )
 }
