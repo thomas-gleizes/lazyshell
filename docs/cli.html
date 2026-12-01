@@ -34,6 +34,7 @@ the current directory.</p>
 <tr><td><code>lazyshell reload</code></td><td>Re-read the config and apply it to the running daemon.</td></tr>
 <tr><td><code>lazyshell up</code></td><td>Start the daemon in the background, without the TUI (runs until <code>down</code>).</td></tr>
 <tr><td><code>lazyshell down</code></td><td>Stop all sessions, then the daemon.</td></tr>
+<tr><td><code>lazyshell shutdown</code></td><td>Stop <strong>every</strong> daemon of every project, with their sessions (<code>kill -a</code> stops the sessions but leaves the daemons running).</td></tr>
 <tr><td><code>lazyshell update [--version TAG]</code></td><td>Update to the latest release (re-runs the install script in place).</td></tr>
 <tr><td><code>lazyshell daemon [--auto-exit]</code></td><td>Run the daemon in the foreground (the TUI normally spawns it).</td></tr>
 </table>
