@@ -16,7 +16,9 @@ drive them from scripts and AI agents with plain CLI subcommands.
 ## Install
 
 Prebuilt binaries (Linux and macOS, amd64/arm64) are published on each GitHub release. The install
-script downloads the latest one, verifies its SHA-256 checksum and installs it in `~/.local/bin`
+script downloads the latest one, verifies its SHA-256 checksum (and the release signature when
+[cosign](https://docs.sigstore.dev/cosign/system_config/installation/) is installed), checks that
+the binary starts, and installs it in `~/.local/bin`
 (override with `LAZYSHELL_INSTALL_DIR`, pin a version with `LAZYSHELL_VERSION=vX.Y.Z`):
 
 ```sh

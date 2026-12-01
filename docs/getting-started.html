@@ -22,7 +22,9 @@
 <h1>Getting started</h1>
 <h2>Install</h2>
 <p>Prebuilt binaries (Linux and macOS, amd64/arm64) are published on each GitHub release. The install
-script downloads the latest one, verifies its SHA-256 checksum and installs it in <code>~/.local/bin</code>.</p>
+script downloads the latest one, verifies its SHA-256 checksum (and the release signature when
+<a href="https://docs.sigstore.dev/cosign/system_config/installation/">cosign</a> is installed), checks that the binary
+starts, and installs it in <code>~/.local/bin</code>.</p>
 <pre><code>curl -fsSL https://raw.githubusercontent.com/thomas-gleizes/lazyshell/main/install.sh | sh</code></pre>
 <table>
 <tr><th>Variable</th><th>Effect</th></tr>

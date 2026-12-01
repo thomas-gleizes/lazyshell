@@ -3,6 +3,9 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/thomas-gleizes/lazyshell/main/install.sh | sh
 #
+# L'archive est vérifiée par sa somme SHA-256 et, si `cosign` est installé, par la signature de
+# checksums.txt. Le binaire n'est mis en place que s'il démarre.
+#
 # Variables d'environnement :
 #   LAZYSHELL_VERSION      tag à installer (ex. v0.2.0) ; par défaut, la dernière release
 #   LAZYSHELL_INSTALL_DIR  dossier d'installation ; par défaut ~/.local/bin
@@ -27,6 +30,9 @@ need() {
   command -v "$1" >/dev/null 2>&1 \
     || err "$(t "« $1 » est requis mais introuvable" "\"$1\" is required but was not found")"
 }
+
+# fetch <url> <fichier> : sans réponse du serveur, on abandonne au lieu d'attendre sans fin.
+fetch() { curl -fsSL --connect-timeout 10 --max-time 300 "$1" -o "$2"; }
 
 need curl
 need tar
@@ -55,11 +61,28 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
 echo "$(t "Téléchargement de" "Downloading") ${archive} (${VERSION})…"
-curl -fsSL "${base}/${archive}" -o "${tmp}/${archive}" \
+fetch "${base}/${archive}" "${tmp}/${archive}" \
   || err "$(t "téléchargement impossible : " "download failed: ")${base}/${archive}"
 
+# Signature de checksums.txt par le workflow de release (sans clé, via sigstore).
+verify_signature() {
+  if ! command -v cosign >/dev/null 2>&1; then
+    echo "$(t "cosign absent : signature non vérifiée (somme SHA-256 seulement)" "cosign not found: signature not verified (SHA-256 checksum only)")"
+    return
+  fi
+  fetch "${base}/checksums.txt.sigstore.json" "${tmp}/checksums.txt.sigstore.json" \
+    || err "$(t "signature introuvable : " "signature not found: ")${base}/checksums.txt.sigstore.json"
+  cosign verify-blob \
+    --bundle "${tmp}/checksums.txt.sigstore.json" \
+    --certificate-identity-regexp "^https://github\.com/${REPO}/\.github/workflows/release\.yml@refs/(heads/main|tags/v.*)\$" \
+    --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+    "${tmp}/checksums.txt" \
+    || err "$(t "signature invalide pour checksums.txt" "invalid signature for checksums.txt")"
+}
+
 # Vérification de l'intégrité via checksums.txt, publié avec la release.
-if curl -fsSL "${base}/checksums.txt" -o "${tmp}/checksums.txt"; then
+if fetch "${base}/checksums.txt" "${tmp}/checksums.txt"; then
+  verify_signature
   expected="$(grep " ${archive}\$" "${tmp}/checksums.txt" | cut -d' ' -f1)"
   [ -n "$expected" ] || err "$(t "${archive} absent de checksums.txt" "${archive} is missing from checksums.txt")"
   if command -v sha256sum >/dev/null 2>&1; then
@@ -76,9 +99,16 @@ fi
 
 tar -xzf "${tmp}/${archive}" -C "$tmp" lazyshell
 mkdir -p "$INSTALL_DIR"
-install -m 755 "${tmp}/lazyshell" "${INSTALL_DIR}/lazyshell"
+# Essayé à côté de sa destination (/tmp peut interdire l'exécution), puis renommé : la version
+# en place reste intacte tant que la nouvelle n'a pas démarré.
+new="${INSTALL_DIR}/.lazyshell.new.$$"
+trap 'rm -rf "$tmp"; rm -f "$new"' EXIT INT TERM
+install -m 755 "${tmp}/lazyshell" "$new"
+version="$("$new" --version)" \
+  || err "$(t "le binaire téléchargé ne démarre pas" "the downloaded binary does not start")"
+mv -f "$new" "${INSTALL_DIR}/lazyshell"
 
-echo "$(t "Installé : " "Installed: ")${INSTALL_DIR}/lazyshell ($("${INSTALL_DIR}/lazyshell" --version))"
+echo "$(t "Installé : " "Installed: ")${INSTALL_DIR}/lazyshell (${version})"
 case ":${PATH}:" in
   *":${INSTALL_DIR}:"*) ;;
   *) echo "$(t "Ajoute ${INSTALL_DIR} à ton PATH :" "Add ${INSTALL_DIR} to your PATH:")  export PATH=\"${INSTALL_DIR}:\$PATH\"" ;;
