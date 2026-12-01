@@ -8,7 +8,7 @@
 //! Trois temps : interroger les daemons, construire la vue à partir des processus, l'afficher.
 
 use std::collections::{HashMap, HashSet};
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -37,6 +37,9 @@ pub struct Options {
     /// Classe les sessions de chaque daemon, de la plus gourmande à la moins gourmande.
     #[arg(long, value_enum, value_name = "CRITERE")]
     sort: Option<Sort>,
+    /// Ne coupe pas les commandes à la largeur du terminal.
+    #[arg(long)]
+    no_trunc: bool,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -181,10 +184,19 @@ pub fn print(options: Options) -> Result<()> {
     }
 
     let mut out = std::io::stdout().lock();
+    // Seul un terminal limite la largeur : un script reçoit les commandes entières.
+    let width = if options.no_trunc || !out.is_terminal() {
+        None
+    } else {
+        crossterm::terminal::size()
+            .ok()
+            .map(|(columns, _)| usize::from(columns))
+            .filter(|&columns| columns > 0)
+    };
     let lines = if views.is_empty() {
         vec![i18n::no_active_daemon().to_string()]
     } else {
-        render(&views, options.long)
+        render(&views, options.long, width)
     };
     for line in lines {
         // `lazyshell ps | head` : le lecteur est parti, ce n'est pas une erreur.
@@ -381,8 +393,8 @@ impl System<'_> {
 }
 
 /// Les lignes à afficher : l'en-tête, puis chaque daemon suivi de ses sessions. `long` ajoute
-/// leur groupe et leur durée.
-fn render(daemons: &[DaemonView], long: bool) -> Vec<String> {
+/// leur groupe et leur durée ; `width`, la largeur du terminal, borne les commandes.
+fn render(daemons: &[DaemonView], long: bool, width: Option<usize>) -> Vec<String> {
     let mut lines = Vec::new();
     for daemon in daemons {
         let folder = printable(&display_path(&daemon.folder));
@@ -395,7 +407,7 @@ fn render(daemons: &[DaemonView], long: bool) -> Vec<String> {
             session_lines(session, index + 1 == daemon.sessions.len(), &mut lines);
         }
     }
-    columns(lines, long)
+    columns(lines, long, width)
 }
 
 fn session_lines(session: &SessionView, last: bool, lines: &mut Vec<Line>) {
@@ -461,8 +473,19 @@ fn printable(text: &str) -> String {
         .collect()
 }
 
+/// `text` en au plus `max` caractères, terminé par `…` s'il a fallu le couper.
+fn truncate(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    if max == 0 {
+        return String::new();
+    }
+    text.chars().take(max - 1).chain(['…']).collect()
+}
+
 /// Aligne les colonnes des processus ; les lignes de daemon restent libres.
-fn columns(lines: Vec<Line>, long: bool) -> Vec<String> {
+fn columns(lines: Vec<Line>, long: bool, max_width: Option<usize>) -> Vec<String> {
     let header = Row {
         label: i18n::ps_process_column().to_string(),
         group: i18n::ps_group_column().to_string(),
@@ -494,10 +517,15 @@ fn columns(lines: Vec<Line>, long: bool) -> Vec<String> {
         if long {
             text += &format!(" {:<group$}  {:>uptime$}", row.group, row.uptime);
         }
-        text + &format!(
-            " {:>6} {:>9}  {:<ports$}  {}",
-            row.cpu, row.memory, row.ports, row.command
-        )
+        text += &format!(" {:>6} {:>9}  {:<ports$}  ", row.cpu, row.memory, row.ports);
+        // Seule la commande est coupée : les autres colonnes restent entières.
+        match max_width {
+            Some(max) => {
+                let room = max.saturating_sub(text.chars().count());
+                text + &truncate(&row.command, room)
+            }
+            None => text + &row.command,
+        }
     };
 
     let mut out = Vec::with_capacity(lines.len() + 1);
@@ -571,7 +599,7 @@ mod tests {
 
     /// Les lignes de l'arbre complet sans les colonnes de mesure : branche, nom, PID et commande.
     fn tree(daemon: Daemon, processes: &[Process]) -> Vec<String> {
-        let lines = render(&view(daemon, processes, true, |_| Vec::new()), false);
+        let lines = render(&view(daemon, processes, true, |_| Vec::new()), false, None);
         lines
             .iter()
             .skip(usize::from(lines[0].starts_with("PROCESS")))
@@ -629,7 +657,7 @@ mod tests {
                 Vec::new()
             }
         });
-        let lines = render(&views, false);
+        let lines = render(&views, false, None);
         assert_eq!(
             lines,
             [
@@ -660,7 +688,7 @@ mod tests {
         let mut views = view(sessions, &processes, false, listening);
         keep_port(&mut views, 3000);
         assert_eq!(
-            render(&views, false)[1..],
+            render(&views, false, None)[1..],
             [
                 "daemon 100  /srv/demo",
                 "└─ api 200   1.5%   2.0 KiB  3000   cmd200"
@@ -701,7 +729,7 @@ mod tests {
         let processes = [process(200, 100, 200), process(201, 200, 200)];
         let views = view(daemon(&[(200, "api")]), &processes, true, |_| Vec::new());
         assert_eq!(
-            render(&views, true),
+            render(&views, true, None),
             [
                 "PROCESS    GROUP  UPTIME    CPU    MEMORY  PORTS  COMMAND",
                 "daemon 100  /srv/demo",
@@ -711,9 +739,29 @@ mod tests {
         );
         let silent = view(silent_daemon(), &processes, false, |_| Vec::new());
         assert_eq!(
-            render(&silent, true)[2],
+            render(&silent, true, None)[2],
             "└─ 200  -           -          2.0 KiB  -      cmd200"
         );
+    }
+
+    #[test]
+    fn truncates_the_commands_to_the_terminal_width() {
+        let system = System {
+            processes: &[process(200, 100, 200)],
+            command: &|_| vec!["serveur".to_string(), "--très-long".to_string()],
+            ports: &|_| Vec::new(),
+        };
+        let views = collect(&[daemon(&[(200, "api")])], &system, false);
+        let command = |width| {
+            let lines = render(&views, false, width);
+            lines[2].split_once(" -      ").unwrap().1.to_string()
+        };
+        // Les colonnes qui précèdent la commande occupent 36 caractères.
+        assert_eq!(command(None), "serveur --très-long");
+        assert_eq!(command(Some(57)), "serveur --très-long");
+        assert_eq!(command(Some(48)), "serveur --t…");
+        // Terminal trop étroit : la commande disparaît, le reste tient.
+        assert_eq!(command(Some(10)), "");
     }
 
     #[test]
@@ -802,7 +850,11 @@ mod tests {
                 }
             },
         };
-        let lines = render(&collect(&[daemon(&[(200, "api")])], &system, true), false);
+        let lines = render(
+            &collect(&[daemon(&[(200, "api")])], &system, true),
+            false,
+            None,
+        );
         assert_eq!(
             lines,
             [
