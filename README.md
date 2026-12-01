@@ -206,6 +206,11 @@ is shared by all projects, but a reload only reaches one daemon. If the file is 
 is refused and the daemon keeps its limits. The TUI shows no more lines than the daemon history
 holds when it connects, whatever `scrollback_lines` says.
 
+`language` applies to everything lazyshell writes: TUI, command output, `--help`, error messages,
+daemon log and install script. Messages from the system and from the libraries (the cause at the end
+of some errors) stay in English. A running daemon keeps its language until `down` then `up`, so the
+messages it sends stay in that language.
+
 An unknown key or value is an error, so typos are not silently ignored.
 
 ## TUI keys
