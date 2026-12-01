@@ -8,6 +8,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::config::ReadyConfig;
+use crate::i18n;
 
 /// Pause entre la fin d'un essai raté et le suivant.
 const RETRY_EVERY: Duration = Duration::from_secs(1);
@@ -89,9 +90,11 @@ impl Probe {
                 Ok(None) if Instant::now() >= self.attempt_deadline => {
                     self.cancel();
                     eprintln!(
-                        "essai de sonde abandonné après {} s : {}",
-                        self.attempt_limit.as_secs(),
-                        self.config.command
+                        "{}",
+                        i18n::probe_attempt_abandoned(
+                            self.attempt_limit.as_secs(),
+                            &self.config.command
+                        )
                     );
                     self.next_attempt = Instant::now() + RETRY_EVERY;
                 }
@@ -112,9 +115,8 @@ impl Probe {
             self.cancel();
             self.readiness = Readiness::TimedOut;
             eprintln!(
-                "sonde expirée après {} s : {}",
-                self.config.timeout.as_secs(),
-                self.config.command
+                "{}",
+                i18n::probe_timed_out(self.config.timeout.as_secs(), &self.config.command)
             );
         } else if self.attempt.is_none() && Instant::now() >= self.next_attempt {
             match self.spawn() {
@@ -123,7 +125,7 @@ impl Probe {
                     self.attempt_deadline = Instant::now() + self.attempt_limit;
                 }
                 Err(err) => {
-                    eprintln!("sonde impossible à lancer : {err}");
+                    eprintln!("{}", i18n::probe_spawn_failed(&err));
                     self.next_attempt = Instant::now() + RETRY_EVERY;
                 }
             }

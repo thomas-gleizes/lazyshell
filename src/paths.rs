@@ -3,6 +3,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use crate::i18n;
 use anyhow::{Context, Result, bail};
 
 /// Limite de `sun_path` sous Linux (108 octets, terminateur compris), avec une marge.
@@ -14,10 +15,7 @@ pub fn socket_for(config_file: &Path) -> Result<PathBuf> {
     let dir = runtime_dir()?;
     let socket = dir.join(format!("{}.sock", project_id(config_file)));
     if socket.as_os_str().len() > MAX_SOCKET_PATH {
-        bail!(
-            "chemin de socket trop long : {} ; raccourcir $XDG_RUNTIME_DIR",
-            socket.display()
-        );
+        bail!(i18n::socket_path_too_long(&socket));
     }
     Ok(socket)
 }
@@ -31,7 +29,7 @@ fn runtime_dir() -> Result<PathBuf> {
         .recursive(true)
         .mode(0o700)
         .create(&dir)
-        .with_context(|| format!("création du dossier impossible : {}", dir.display()))?;
+        .with_context(|| i18n::dir_create_failed(&dir))?;
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
     Ok(dir)
 }
@@ -82,7 +80,7 @@ pub fn known_daemons() -> Result<Vec<(PathBuf, PathBuf)>> {
 pub fn log_for(config_file: &Path) -> Result<PathBuf> {
     let state = match std::env::var_os("XDG_STATE_HOME") {
         Some(dir) => PathBuf::from(dir),
-        None => PathBuf::from(std::env::var_os("HOME").context("$HOME non défini")?)
+        None => PathBuf::from(std::env::var_os("HOME").context(i18n::home_not_set())?)
             .join(".local/state"),
     };
     let dir = state.join("lazyshell");
@@ -90,6 +88,6 @@ pub fn log_for(config_file: &Path) -> Result<PathBuf> {
         .recursive(true)
         .mode(0o700)
         .create(&dir)
-        .with_context(|| format!("création du dossier impossible : {}", dir.display()))?;
+        .with_context(|| i18n::dir_create_failed(&dir))?;
     Ok(dir.join(format!("{}.log", project_id(config_file))))
 }

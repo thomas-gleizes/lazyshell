@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 
 use crate::config::Config;
-use crate::paths;
+use crate::{i18n, paths};
 
 const START_TIMEOUT: Duration = Duration::from_secs(5);
 /// Si le daemon s'est déjà arrêté (verrou perdu, erreur), on n'attend pas tout le délai.
@@ -31,7 +31,7 @@ pub fn ensure_daemon(config_file: &Path, socket: &Path, auto_exit: bool) -> Resu
         .create(true)
         .append(true)
         .open(&log_path)
-        .with_context(|| format!("ouverture du journal impossible : {}", log_path.display()))?;
+        .with_context(|| i18n::log_open_failed(&log_path))?;
     let mut command = Command::new(std::env::current_exe()?);
     command.arg("daemon");
     if auto_exit {
@@ -49,7 +49,7 @@ pub fn ensure_daemon(config_file: &Path, socket: &Path, auto_exit: bool) -> Resu
             Ok(())
         });
     }
-    let mut child = command.spawn().context("lancement du daemon impossible")?;
+    let mut child = command.spawn().context(i18n::daemon_spawn_failed())?;
 
     let mut deadline = Instant::now() + START_TIMEOUT;
     let mut exited: Option<ExitStatus> = None;
@@ -65,13 +65,10 @@ pub fn ensure_daemon(config_file: &Path, socket: &Path, auto_exit: bool) -> Resu
         }
         if Instant::now() >= deadline {
             let why = match exited {
-                Some(status) => format!("le daemon s'est arrêté au démarrage ({status})"),
-                None => format!(
-                    "le daemon ne répond pas après {} s",
-                    START_TIMEOUT.as_secs()
-                ),
+                Some(status) => i18n::daemon_exited_at_start(&status),
+                None => i18n::daemon_not_responding(START_TIMEOUT.as_secs()),
             };
-            bail!("{why} ; journal : {}", log_path.display());
+            bail!(i18n::see_log(&why, &log_path));
         }
         thread::sleep(Duration::from_millis(50));
     }

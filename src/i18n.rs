@@ -1,5 +1,12 @@
-//! Textes affichés à l'utilisateur (TUI et sorties de la CLI), en français et en anglais.
-//! Les journaux du daemon et les messages d'erreur internes restent en français.
+//! Tous les textes affichés à l'utilisateur (TUI, CLI, aide, erreurs et journal du daemon), en
+//! français et en anglais : aucun texte à lire ne s'écrit ailleurs.
+
+mod errors;
+pub mod help;
+mod usage;
+
+pub use errors::*;
+pub use usage::*;
 
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -24,15 +31,19 @@ pub fn init(lang: Lang) {
     let _ = LANG.set(lang);
 }
 
+pub fn lang() -> Lang {
+    LANG.get().copied().unwrap_or_default()
+}
+
 fn pick(fr: String, en: String) -> String {
-    match LANG.get().copied().unwrap_or_default() {
+    match lang() {
         Lang::Fr => fr,
         Lang::En => en,
     }
 }
 
 fn pick_static(fr: &'static str, en: &'static str) -> &'static str {
-    match LANG.get().copied().unwrap_or_default() {
+    match lang() {
         Lang::Fr => fr,
         Lang::En => en,
     }

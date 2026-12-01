@@ -4,12 +4,14 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Deserializer};
 
-use crate::i18n::Lang;
+use crate::i18n::{self, Lang};
 
 /// Réglages globaux de l'utilisateur (par opposition au `lazyshell.yml` d'un projet).
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
+    /// Appliquée avant le reste, par `language()` ; déclarée ici pour être validée.
+    #[allow(dead_code)]
     #[serde(default)]
     pub language: Lang,
     #[serde(default, deserialize_with = "null_as_default")]
@@ -51,11 +53,12 @@ impl OutputSettings {
             ("scrollback_lines", self.scrollback_lines, SCROLLBACK_LINES),
         ] {
             if !range.contains(&value) {
-                bail!(
-                    "output.{key} : {value} hors limites ({} à {})",
-                    range.start(),
-                    range.end()
-                );
+                bail!(i18n::setting_out_of_range(
+                    key,
+                    value,
+                    *range.start(),
+                    *range.end()
+                ));
             }
         }
         Ok(())
@@ -78,11 +81,10 @@ impl Settings {
                 return Ok(Settings::default());
             }
             Err(err) => {
-                return Err(err)
-                    .with_context(|| format!("lecture impossible : {}", file.display()));
+                return Err(err).with_context(|| i18n::read_failed(&file));
             }
         };
-        Settings::parse(&text).with_context(|| format!("réglages invalides : {}", file.display()))
+        Settings::parse(&text).with_context(|| i18n::invalid_settings(&file))
     }
 
     fn parse(text: &str) -> Result<Settings> {
@@ -96,6 +98,22 @@ impl Settings {
     }
 }
 
+/// La seule langue, sans valider le reste : les messages sur des réglages invalides sont ainsi
+/// dans la bonne langue. Anglais si elle est illisible.
+pub fn language() -> Lang {
+    config_file()
+        .ok()
+        .and_then(|file| std::fs::read_to_string(file).ok())
+        .map_or_else(Lang::default, |text| language_of(&text))
+}
+
+fn language_of(text: &str) -> Lang {
+    serde_yaml::from_str::<serde_yaml::Value>(text)
+        .ok()
+        .and_then(|value| Lang::deserialize(value.get("language")?).ok())
+        .unwrap_or_default()
+}
+
 /// `$XDG_CONFIG_HOME/lazyshell/config.yaml`, sinon `~/.config/lazyshell/config.yaml`.
 /// Même convention sur toutes les distros Linux (et sur macOS, où les outils en ligne de commande
 /// utilisent couramment `~/.config`).
@@ -105,7 +123,7 @@ pub fn config_file() -> Result<PathBuf> {
         None => match std::env::var_os("HOME").filter(|dir| !dir.is_empty()) {
             Some(home) => PathBuf::from(home).join(".config"),
             None => {
-                bail!("$HOME non défini : chemin de ~/.config/lazyshell/config.yaml indéterminé")
+                bail!(i18n::settings_path_unknown())
             }
         },
     };
@@ -188,8 +206,16 @@ mod tests {
         let err = Settings::parse("output: {history_mb: 16}").unwrap_err();
         assert_eq!(
             err.to_string(),
-            "output.history_mb : 16 hors limites (1 à 15)"
+            "output.history_mb: 16 out of range (1 to 15)"
         );
+    }
+
+    #[test]
+    fn language_is_found_in_invalid_settings() {
+        assert_eq!(language_of("language: fr\ninconnu: 1"), Lang::Fr);
+        for text in ["", "language: de", "language: [", "output: {}"] {
+            assert_eq!(language_of(text), Lang::En, "{text:?}");
+        }
     }
 
     #[test]

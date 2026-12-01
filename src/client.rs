@@ -8,6 +8,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 
 use crate::daemon::{Command, ReloadReport, SessionInfo};
+use crate::i18n;
 use crate::paths;
 use crate::protocol::{
     Request, Response, VERSION, read_handshake, read_message, write_handshake, write_message,
@@ -30,23 +31,21 @@ impl Client {
     pub fn connect_within(socket: &Path, timeout: Option<Duration>) -> Result<Self> {
         let mut stream = UnixStream::connect(socket).map_err(|err| match err.kind() {
             // Pas de socket, ou socket orpheline : aucun daemon n'écoute.
-            ErrorKind::NotFound | ErrorKind::ConnectionRefused => anyhow!(
-                "aucun daemon actif pour ce projet ({}) ; démarrer avec `lazyshell up`",
-                socket.display()
-            ),
-            _ => anyhow!("connexion à {} impossible : {err}", socket.display()),
+            ErrorKind::NotFound | ErrorKind::ConnectionRefused => {
+                anyhow!(i18n::no_daemon_for_project(socket))
+            }
+            _ => anyhow!(i18n::connection_failed(socket, &err)),
         })?;
         stream.set_read_timeout(timeout)?;
         write_handshake(&mut stream)?;
-        let daemon_version =
-            read_handshake(&mut stream).context("handshake avec le daemon impossible")?;
+        let daemon_version = read_handshake(&mut stream).context(i18n::handshake_failed())?;
         if daemon_version != VERSION {
             let pid = std::fs::read_to_string(paths::lock_for(socket)).unwrap_or_default();
-            let hint = match pid.trim() {
-                "" => String::new(),
-                pid => format!(" ; arrêter l'ancien daemon avec `kill {pid}`"),
-            };
-            bail!("protocole incompatible : daemon v{daemon_version}, client v{VERSION}{hint}");
+            let mut message = vec![i18n::incompatible_protocol(daemon_version, VERSION)];
+            if !pid.trim().is_empty() {
+                message.push(i18n::stop_old_daemon(pid.trim()));
+            }
+            bail!(i18n::join_clauses(&message));
         }
         Ok(Client { stream })
     }
@@ -54,7 +53,7 @@ impl Client {
     pub fn list(&mut self) -> Result<Vec<SessionInfo>> {
         match self.call(Request::List)? {
             Response::Infos(infos) => Ok(infos),
-            other => bail!("réponse du daemon inattendue : {other:?}"),
+            other => bail!(i18n::unexpected_response(&other)),
         }
     }
 
@@ -75,14 +74,14 @@ impl Client {
             session: session.to_string(),
         })? {
             Response::Env(vars) => Ok(vars),
-            other => bail!("réponse inattendue : {other:?}"),
+            other => bail!(i18n::unexpected_response(&other)),
         }
     }
 
     pub fn reload(&mut self) -> Result<ReloadReport> {
         match self.call(Request::Reload)? {
             Response::Reloaded(report) => Ok(report),
-            other => bail!("réponse inattendue : {other:?}"),
+            other => bail!(i18n::unexpected_response(&other)),
         }
     }
 
@@ -97,7 +96,7 @@ impl Client {
             session: session.to_string(),
         })? {
             Response::Subscribed { run_id } => run_id,
-            other => bail!("réponse inattendue : {other:?}"),
+            other => bail!(i18n::unexpected_response(&other)),
         };
         let mut reader = client.stream.try_clone()?;
         let (tx, rx) = mpsc::sync_channel(STREAM_QUEUE);
@@ -126,14 +125,14 @@ impl Client {
     fn expect_ok(&mut self, request: Request) -> Result<()> {
         match self.call(request)? {
             Response::Ok => Ok(()),
-            other => bail!("réponse inattendue : {other:?}"),
+            other => bail!(i18n::unexpected_response(&other)),
         }
     }
 
     /// Envoie une requête et attend sa réponse ; `Response::Error` devient une erreur.
     fn call(&mut self, request: Request) -> Result<Response> {
         write_message(&mut self.stream, &request)?;
-        match read_message(&mut self.stream)?.context("le daemon a fermé la connexion")? {
+        match read_message(&mut self.stream)?.context(i18n::daemon_closed_connection())? {
             Response::Error(message) => bail!("{message}"),
             response => Ok(response),
         }

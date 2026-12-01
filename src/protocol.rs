@@ -12,6 +12,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::daemon::{Command, ReloadReport, SessionInfo};
+use crate::i18n;
 
 pub const VERSION: u32 = 12;
 /// Début de toute connexion, avant le moindre message : sert à reconnaître un client
@@ -80,7 +81,7 @@ pub fn read_handshake(reader: &mut impl Read) -> Result<u32> {
     let mut header = [0u8; 8];
     reader.read_exact(&mut header)?;
     if &header[..4] != MAGIC {
-        bail!("handshake invalide : le pair n'utilise pas le protocole lazyshell");
+        bail!(i18n::invalid_handshake());
     }
     Ok(u32::from_be_bytes(header[4..].try_into().unwrap()))
 }
@@ -103,7 +104,7 @@ pub fn read_message<T: DeserializeOwned>(reader: &mut impl Read) -> Result<Optio
     }
     let len = u32::from_be_bytes(len);
     if len > MAX_FRAME {
-        bail!("message trop volumineux ({len} octets)");
+        bail!(i18n::message_too_large(len));
     }
     let mut payload = vec![0u8; len as usize];
     reader.read_exact(&mut payload)?;

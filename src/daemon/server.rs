@@ -14,6 +14,7 @@ use anyhow::{Context, Result, bail};
 use super::feed::{self, Item, RecvError};
 use super::{Manager, ReloadReport, Subscription, limits};
 use crate::config::Config;
+use crate::i18n;
 use crate::paths;
 use crate::protocol::{
     Request, Response, VERSION, read_handshake, read_message, write_handshake, write_message,
@@ -74,17 +75,13 @@ pub fn run(
     let config_file = Arc::new(config_file.to_path_buf());
     install_signal_handlers();
     let clients = Arc::new(AtomicUsize::new(0));
-    log(&format!(
-        "démarré (pid {}, socket {})",
-        std::process::id(),
-        socket.display()
-    ));
+    log(&i18n::log_daemon_started(std::process::id(), socket));
 
     listener.set_nonblocking(true)?;
     let mut idle_since: Option<Instant> = None;
     while !stop.load(Ordering::SeqCst) {
         if TERMINATED.load(Ordering::SeqCst) {
-            log("signal d'arrêt reçu : arrêt des sessions");
+            log(i18n::log_stop_signal());
             manager.lock().unwrap().shutdown();
             return Ok(());
         }
@@ -104,7 +101,7 @@ pub fn run(
                             matches!(e.kind(), ErrorKind::BrokenPipe | ErrorKind::ConnectionReset)
                         });
                         if !gone {
-                            log(&format!("client : {err:#}"));
+                            log(&i18n::labeled("client", i18n::chain(&err)));
                         }
                     }
                 });
@@ -122,13 +119,13 @@ pub fn run(
             if busy {
                 idle_since = None;
             } else if idle_since.get_or_insert_with(Instant::now).elapsed() >= IDLE_EXIT {
-                log(&format!("inactif depuis {} s : arrêt", IDLE_EXIT.as_secs()));
+                log(&i18n::log_idle(IDLE_EXIT.as_secs()));
                 return Ok(());
             }
         }
         thread::sleep(Duration::from_millis(50));
     }
-    log("arrêt demandé");
+    log(i18n::log_stop_requested());
     Ok(())
 }
 
@@ -169,12 +166,9 @@ fn acquire_lock(socket: &Path) -> Result<File> {
         .truncate(false)
         .write(true)
         .open(&path)
-        .with_context(|| format!("ouverture du verrou impossible : {}", path.display()))?;
+        .with_context(|| i18n::lock_open_failed(&path))?;
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        bail!(
-            "un daemon est déjà actif pour ce projet : {}",
-            socket.display()
-        );
+        bail!(i18n::daemon_already_active(socket));
     }
     // Le pid sert à désigner un daemon d'une autre version qu'on ne peut plus piloter.
     file.set_len(0)?;
@@ -185,8 +179,8 @@ fn acquire_lock(socket: &Path) -> Result<File> {
 /// Ouvre la socket (le verrou est tenu : un fichier existant est un reste à supprimer).
 fn bind(socket: &Path) -> Result<UnixListener> {
     let _ = std::fs::remove_file(socket);
-    let listener = UnixListener::bind(socket)
-        .with_context(|| format!("création de la socket impossible : {}", socket.display()))?;
+    let listener =
+        UnixListener::bind(socket).with_context(|| i18n::socket_create_failed(socket))?;
     std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
     Ok(listener)
 }
@@ -244,7 +238,7 @@ fn serve(
             },
             Request::Reload => match reload(manager, config_file) {
                 Ok(report) => Response::Reloaded(report),
-                Err(err) => Response::Error(format!("{err:#}")),
+                Err(err) => Response::Error(i18n::chain(&err)),
             },
             Request::Shutdown => {
                 manager.lock().unwrap().shutdown();

@@ -1,4 +1,5 @@
 mod app;
+mod cli_text;
 mod client;
 mod config;
 mod daemon;
@@ -23,6 +24,7 @@ use clap::{Args as ClapArgs, Parser, Subcommand};
 
 use client::{Client, StreamEvent};
 use daemon::{Command, SessionInfo, State, Target};
+use i18n::help;
 
 /// Le daemon laisse 10 s à une session avant le SIGKILL.
 const KILL_WAIT: Duration = Duration::from_secs(15);
@@ -32,11 +34,15 @@ const STATE_WIDTH: usize = 16;
 const INSTALL_SCRIPT_URL: &str =
     "https://raw.githubusercontent.com/thomas-gleizes/lazyshell/main/install.sh";
 
-/// Gestionnaire de processus shell en TUI : sans sous-commande, ouvre la TUI du daemon du projet.
 #[derive(Parser)]
-#[command(version, args_conflicts_with_subcommands = true)]
+#[command(
+    version,
+    about = help::about(),
+    args_conflicts_with_subcommands = true,
+    disable_help_subcommand = true
+)]
 struct Args {
-    /// Fichier de config, ou dossier contenant lazyshell.yml (défaut : dossier courant).
+    #[arg(help = help::config_path(), value_name = help::path_value())]
     path: Option<PathBuf>,
     #[command(subcommand)]
     command: Option<Cli>,
@@ -44,74 +50,95 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Cli {
-    /// Lance le daemon du projet au premier plan (la TUI le lance seule en arrière-plan).
+    #[command(about = help::daemon())]
     Daemon {
+        #[arg(help = help::config_path(), value_name = help::path_value())]
         path: Option<PathBuf>,
-        /// S'arrête seul quand plus aucune session n'est active et qu'aucun client n'est connecté.
-        #[arg(long)]
+        #[arg(long, help = help::daemon_auto_exit())]
         auto_exit: bool,
     },
-    /// Affiche l'état des sessions du daemon.
-    Status { path: Option<PathBuf> },
-    /// Affiche en arbre les sessions en cours, sous chaque daemon actif.
-    Ps(ps::Options),
-    /// Arrête toutes les sessions en cours d'une config (défaut : dossier courant).
-    Kill {
+    #[command(about = help::status())]
+    Status {
+        #[arg(help = help::config_path(), value_name = help::path_value())]
         path: Option<PathBuf>,
-        /// Vise les sessions de toutes les configs.
-        #[arg(short, long, conflicts_with = "path")]
+    },
+    #[command(about = help::ps())]
+    Ps(ps::Options),
+    #[command(about = help::kill())]
+    Kill {
+        #[arg(help = help::config_path(), value_name = help::path_value())]
+        path: Option<PathBuf>,
+        #[arg(short, long, conflicts_with = "path", help = help::kill_all())]
         all: bool,
     },
-    /// Lance une session ou un groupe.
+    #[command(about = help::start())]
     Start(TargetArgs),
-    /// Arrête une session ou un groupe.
+    #[command(about = help::stop())]
     Stop(TargetArgs),
-    /// Relance une session ou un groupe.
+    #[command(about = help::restart())]
     Restart(TargetArgs),
-    /// Affiche la sortie d'une session sur stdout (texte brut), pour un script ou un agent.
+    #[command(about = help::logs())]
     Logs {
-        /// Nom de la session.
+        #[arg(help = help::session_name(), value_name = help::name_value())]
         name: String,
+        #[arg(help = help::config_path(), value_name = help::path_value())]
         path: Option<PathBuf>,
-        /// Reste à l'écoute de la suite, comme `tail -f` (s'arrête quand l'exécution se termine).
-        #[arg(short, long)]
+        #[arg(short, long, help = help::logs_follow())]
         follow: bool,
-        /// Se limite aux N dernières lignes de l'historique (défaut : tout l'historique conservé).
-        #[arg(short = 'n', long, value_name = "N")]
+        #[arg(short = 'n', long, value_name = "N", value_parser = parse_count, help = help::logs_lines())]
         lines: Option<usize>,
-        /// Conserve les séquences d'échappement ANSI (couleurs, curseur) telles que émises.
-        #[arg(long)]
+        #[arg(long, help = help::logs_raw())]
         raw: bool,
     },
-    /// Affiche les variables d'environnement injectées dans une session (`CLÉ=valeur`).
+    #[command(about = help::env())]
     Env {
-        /// Nom de la session.
+        #[arg(help = help::session_name(), value_name = help::name_value())]
         name: String,
+        #[arg(help = help::config_path(), value_name = help::path_value())]
         path: Option<PathBuf>,
     },
-    /// Relit le fichier de config et l'applique au daemon en cours.
-    Reload { path: Option<PathBuf> },
-    /// Lance le daemon du projet en arrière-plan, sans la TUI (il tourne jusqu'à `down`).
-    Up { path: Option<PathBuf> },
-    /// Arrête toutes les sessions puis le daemon.
-    Down { path: Option<PathBuf> },
-    /// Arrête tous les daemons et leurs sessions, tous projets confondus.
+    #[command(about = help::reload())]
+    Reload {
+        #[arg(help = help::config_path(), value_name = help::path_value())]
+        path: Option<PathBuf>,
+    },
+    #[command(about = help::up())]
+    Up {
+        #[arg(help = help::config_path(), value_name = help::path_value())]
+        path: Option<PathBuf>,
+    },
+    #[command(about = help::down())]
+    Down {
+        #[arg(help = help::config_path(), value_name = help::path_value())]
+        path: Option<PathBuf>,
+    },
+    #[command(about = help::shutdown())]
     Shutdown,
-    /// Met à jour lazyshell vers la dernière release (relance le script d'installation).
+    #[command(about = help::update())]
     Update {
-        /// Tag à installer (ex. v0.2.0) ; défaut : la dernière release.
-        #[arg(long, value_name = "TAG")]
+        #[arg(long, value_name = "TAG", help = help::update_version())]
         version: Option<String>,
+    },
+    // Remplace la sous-commande `help` de clap, qui ne se traduit pas.
+    #[command(about = help::help())]
+    Help {
+        #[arg(help = help::help_command(), value_name = help::command_value())]
+        command: Option<String>,
     },
 }
 
 #[derive(ClapArgs)]
 struct TargetArgs {
-    /// Nom de la session (ou du groupe avec --group).
+    #[arg(help = help::target_name(), value_name = help::name_value())]
     name: String,
-    #[arg(short, long)]
+    #[arg(short, long, help = help::target_group())]
     group: bool,
+    #[arg(help = help::config_path(), value_name = help::path_value())]
     path: Option<PathBuf>,
+}
+
+fn parse_count(text: &str) -> Result<usize, &'static str> {
+    text.parse().map_err(|_| help::invalid_count())
 }
 
 impl TargetArgs {
@@ -129,16 +156,21 @@ fn main() -> std::process::ExitCode {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(err) => {
             // Une seule ligne « lazyshell: contexte: cause » sur stderr, code de sortie 1.
-            eprintln!("lazyshell: {err:#}");
+            eprintln!("lazyshell: {}", i18n::chain(&err));
             std::process::ExitCode::FAILURE
         }
     }
 }
 
 fn run() -> Result<()> {
-    let args = Args::parse();
+    // La langue d'abord : l'aide et les erreurs de saisie en dépendent. Elle est lue à part
+    // pour que `--help` reste disponible quand les réglages sont invalides.
+    i18n::init(settings::language());
+    let args: Args = cli_text::parse();
+    if let Some(Cli::Help { command }) = &args.command {
+        return print_help(command.as_deref());
+    }
     let settings = settings::Settings::load()?;
-    i18n::init(settings.language);
     let Some(cli) = args.command else {
         let Some((file, socket)) = open_target(args.path)? else {
             println!("{}", i18n::no_daemon_running());
@@ -176,6 +208,7 @@ fn run() -> Result<()> {
             lines,
             raw,
         } => logs(&name, path, follow, lines, raw),
+        Cli::Help { command } => print_help(command.as_deref()),
         Cli::Env { name, path } => {
             let mut out = std::io::stdout().lock();
             for (key, value) in connect(path)?.env(&name)? {
@@ -186,6 +219,21 @@ fn run() -> Result<()> {
             Ok(())
         }
     }
+}
+
+/// `lazyshell help [commande]` : la même aide que `--help`.
+fn print_help(name: Option<&str>) -> Result<()> {
+    let mut root = cli_text::command::<Args>();
+    // Donne aux sous-commandes leur nom complet dans la ligne d'usage.
+    root.build();
+    let command = match name {
+        None => &mut root,
+        Some(name) => root
+            .find_subcommand_mut(name)
+            .ok_or_else(|| anyhow::anyhow!(i18n::unknown_command(name)))?,
+    };
+    command.print_help()?;
+    Ok(())
 }
 
 /// Une ligne d'étape façon `docker compose` : icône, nom aligné, état.
@@ -317,7 +365,7 @@ fn update(version: Option<String>) -> Result<()> {
     let exe = std::env::current_exe()?.canonicalize()?;
     let dir = exe
         .parent()
-        .ok_or_else(|| anyhow::anyhow!("dossier de l'exécutable introuvable"))?;
+        .ok_or_else(|| anyhow::anyhow!(i18n::exe_dir_not_found()))?;
     let mut cmd = std::process::Command::new("sh");
     cmd.arg("-c")
         .arg(format!("curl -fsSL {INSTALL_SCRIPT_URL} | sh"))
@@ -327,9 +375,9 @@ fn update(version: Option<String>) -> Result<()> {
     }
     let status = cmd
         .status()
-        .map_err(|err| anyhow::anyhow!("sh introuvable : {err}"))?;
+        .map_err(|err| anyhow::anyhow!(i18n::sh_not_found(&err)))?;
     if !status.success() {
-        bail!("échec de la mise à jour");
+        bail!(i18n::update_failed());
     }
     Ok(())
 }
@@ -519,11 +567,10 @@ fn kill(path: Option<PathBuf>, all: bool) -> Result<()> {
         let deadline = Instant::now() + KILL_WAIT;
         while client.list()?.iter().any(is_active) {
             if Instant::now() >= deadline {
-                bail!(
-                    "{} : sessions toujours actives après {} s",
-                    display_path(config),
+                bail!(i18n::sessions_still_active(
+                    &display_path(config),
                     KILL_WAIT.as_secs()
-                );
+                ));
             }
             thread::sleep(Duration::from_millis(100));
         }
@@ -539,4 +586,31 @@ fn kill(path: Option<PathBuf>, all: bool) -> Result<()> {
         println!("{}", i18n::no_session_running());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Sans `i18n::init`, tout est en anglais : un texte resté en français se voit à ses accents.
+    #[test]
+    fn help_is_fully_translated() {
+        fn check(command: &mut clap::Command) {
+            let name = command.get_name().to_string();
+            assert!(command.get_about().is_some(), "{name} : sans description");
+            for arg in command.get_arguments() {
+                assert!(
+                    arg.get_help().is_some(),
+                    "{name} {} : sans aide",
+                    arg.get_id()
+                );
+            }
+            let help = command.render_long_help().to_string();
+            assert!(help.is_ascii(), "{name} :\n{help}");
+            command.get_subcommands_mut().for_each(check);
+        }
+        let mut command = cli_text::command::<Args>();
+        command.clone().debug_assert();
+        check(&mut command);
+    }
 }

@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use crate::i18n;
 use anyhow::{Context, Result, bail};
 
 /// Lit un fichier d'env au format `.env`. Un fichier absent est ignoré (résultat vide).
@@ -9,10 +10,10 @@ pub fn load(path: &Path) -> Result<HashMap<String, String>> {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
         Err(err) => {
-            return Err(err).with_context(|| format!("lecture impossible : {}", path.display()));
+            return Err(err).with_context(|| i18n::read_failed(path));
         }
     };
-    parse(&text).with_context(|| format!("fichier env invalide : {}", path.display()))
+    parse(&text).with_context(|| i18n::invalid_env_file(path))
 }
 
 /// Syntaxe : `KEY=value`, préfixe `export` accepté, lignes vides et `#` ignorées,
@@ -29,11 +30,11 @@ pub fn parse(text: &str) -> Result<HashMap<String, String>> {
             .map(str::trim_start)
             .unwrap_or(line);
         let Some((key, value)) = line.split_once('=') else {
-            bail!("ligne {} : format KEY=valeur attendu", index + 1);
+            bail!(i18n::env_bad_format(index + 1));
         };
         let key = key.trim();
         if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            bail!("ligne {} : nom de variable invalide « {key} »", index + 1);
+            bail!(i18n::env_bad_name(index + 1, key));
         }
         vars.insert(key.to_string(), parse_value(value.trim(), index + 1)?);
     }
@@ -56,12 +57,12 @@ fn parse_value(value: &str, line: usize) -> Result<String> {
                 c => out.push(c),
             }
         }
-        bail!("ligne {line} : guillemet fermant manquant");
+        bail!(i18n::env_unclosed_quote(line));
     }
     if let Some(rest) = value.strip_prefix('\'') {
         return match rest.find('\'') {
             Some(end) => Ok(rest[..end].to_string()),
-            None => bail!("ligne {line} : guillemet fermant manquant"),
+            None => bail!(i18n::env_unclosed_quote(line)),
         };
     }
     // Valeur nue : un ` #` démarre un commentaire.

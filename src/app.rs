@@ -262,7 +262,10 @@ impl App {
 
     fn event_loop(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
         while !self.quit {
-            self.infos = self.control.list().context("connexion au daemon perdue")?;
+            self.infos = self
+                .control
+                .list()
+                .context(i18n::daemon_connection_lost())?;
             self.selected = self.selected.min(self.infos.len() - 1);
             self.refresh_daemons();
             let size = terminal.size()?;
@@ -424,7 +427,7 @@ impl App {
                 self.daemons_checked = Instant::now() - DAEMON_REFRESH;
             }
             Ok(_) => self.message = Some(i18n::daemon_empty(&label)),
-            Err(err) => self.message = Some(format!("{label} : {err}")),
+            Err(err) => self.message = Some(i18n::labeled(&label, &err)),
         }
     }
 
@@ -647,7 +650,7 @@ impl App {
                     lagged: false,
                 });
             }
-            Err(err) => self.message = Some(format!("{session} : {err}")),
+            Err(err) => self.message = Some(i18n::labeled(session, &err)),
         }
     }
 

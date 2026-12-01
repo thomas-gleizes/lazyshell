@@ -17,6 +17,7 @@ use super::manager::Manager;
 use super::probe::Readiness;
 use super::session::Status;
 use crate::config::Kind;
+use crate::i18n;
 
 /// Ce qui retient le démarrage d'une session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,10 +145,11 @@ impl Manager {
             } else if !missing.is_empty() {
                 session.wait = Some(Wait::On(missing));
             } else if let Err(err) = session.start() {
-                eprintln!("{} : lancement impossible : {err}", session.name);
-                session.wait = Some(Wait::LaunchFailed(err.to_string()));
+                let wait = Wait::LaunchFailed(err.to_string());
+                eprintln!("{}", i18n::labeled(&session.name, i18n::wait_reason(&wait)));
+                session.wait = Some(wait);
                 if reported.contains(&index) {
-                    first_error.get_or_insert_with(|| anyhow!("{} : {err}", session.name));
+                    first_error.get_or_insert_with(|| anyhow!(i18n::labeled(&session.name, &err)));
                 }
             }
         }
@@ -672,7 +674,7 @@ mod tests {
         let error = f
             .manager
             .command(Command::Start(Target::Session("app".into())));
-        assert!(error.unwrap_err().to_string().starts_with("app : "));
+        assert!(error.unwrap_err().to_string().starts_with("app: "));
     }
 
     #[test]
@@ -818,7 +820,7 @@ mod tests {
         let error = f
             .manager
             .command(Command::Start(Target::Session("app".into())));
-        assert!(error.unwrap_err().to_string().starts_with("db : "));
+        assert!(error.unwrap_err().to_string().starts_with("db: "));
         assert_eq!(f.state("app"), State::Blocked);
     }
 

@@ -5,6 +5,8 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Deserializer, de};
 
+use crate::i18n;
+
 const DEFAULT_FILES: [&str; 2] = ["lazyshell.yml", "lazyshell.yaml"];
 const DEFAULT_READY_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_RESTART_DELAY: Duration = Duration::from_secs(1);
@@ -95,11 +97,7 @@ fn duration<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Duration, D::E
     value
         .filter(|&seconds| seconds > 0 && seconds <= u64::from(u32::MAX))
         .map(Duration::from_secs)
-        .ok_or_else(|| {
-            de::Error::custom(format!(
-                "durée invalide « {text} » (attendu : 30, 30s ou 2m)"
-            ))
-        })
+        .ok_or_else(|| de::Error::custom(i18n::invalid_duration(&text)))
 }
 
 fn optional_duration<'de, D: Deserializer<'de>>(
@@ -205,18 +203,18 @@ struct RestartBlock {
 impl RestartBlock {
     fn resolve(self) -> Result<RestartConfig, &'static str> {
         if self.max_restarts == Some(0) {
-            return Err("`max_restarts` vaut au moins 1 (`policy: never` pour ne pas relancer)");
+            return Err(i18n::max_restarts_zero());
         }
         let delay = self.delay.unwrap_or(DEFAULT_RESTART_DELAY);
         if self.max_delay.is_some() && self.backoff == Backoff::Fixed {
-            return Err("`max_delay` ne s'applique pas à `backoff: fixed`");
+            return Err(i18n::max_delay_with_fixed_backoff());
         }
         // Par défaut, le plafond ne passe jamais sous la première attente.
         let max_delay = self
             .max_delay
             .unwrap_or_else(|| delay.max(DEFAULT_RESTART_MAX_DELAY));
         if max_delay < delay {
-            return Err("`max_delay` doit être au moins égal à `delay`");
+            return Err(i18n::max_delay_below_delay());
         }
         Ok(RestartConfig {
             policy: self.policy,
@@ -246,7 +244,7 @@ impl<'de> Deserialize<'de> for RestartConfig {
                 })
                 .map_err(|err| err.to_string())
         };
-        config.map_err(|err| de::Error::custom(format!("restart : {err}")))
+        config.map_err(|err| de::Error::custom(i18n::labeled("restart", err)))
     }
 }
 
@@ -280,17 +278,13 @@ impl Config {
     pub fn resolve_file(path: &Path) -> Result<PathBuf> {
         let file = if path.is_dir() {
             Self::find_in_ancestors(path).with_context(|| {
-                format!(
-                    "fichier {} introuvable dans {} et ses parents",
-                    DEFAULT_FILES.join(" / "),
-                    path.display()
-                )
+                i18n::config_not_found_in_ancestors(&DEFAULT_FILES.join(" / "), path)
             })?
         } else {
             path.to_path_buf()
         };
         file.canonicalize()
-            .with_context(|| format!("fichier de config introuvable : {}", file.display()))
+            .with_context(|| i18n::config_file_not_found(&file))
     }
 
     /// Cherche la config dans `dir`, puis dans ses parents jusqu'au dossier personnel (inclus).
@@ -319,10 +313,9 @@ impl Config {
     /// Charge la config. Retourne aussi le dossier de base servant à résoudre les `cwd` relatifs.
     pub fn load(path: &Path) -> Result<(Config, PathBuf)> {
         let file = Self::resolve_file(path)?;
-        let text = std::fs::read_to_string(&file)
-            .with_context(|| format!("lecture impossible : {}", file.display()))?;
-        let mut config: Config = serde_yaml::from_str(&text)
-            .with_context(|| format!("config invalide : {}", file.display()))?;
+        let text = std::fs::read_to_string(&file).with_context(|| i18n::read_failed(&file))?;
+        let mut config: Config =
+            serde_yaml::from_str(&text).with_context(|| i18n::invalid_config(&file))?;
         config.validate()?;
 
         let base = file
@@ -353,40 +346,28 @@ impl Config {
 
     fn validate(&self) -> Result<()> {
         if self.sessions.is_empty() {
-            bail!("aucune session définie dans la config");
+            bail!(i18n::no_session_defined());
         }
         let mut seen = HashSet::new();
         for session in &self.sessions {
             if !seen.insert(&session.name) {
-                bail!("nom de session en double : {}", session.name);
+                bail!(i18n::duplicate_session(&session.name));
             }
         }
         for session in &self.sessions {
             if session.kind == Kind::Task && session.ready.is_some() {
-                bail!(
-                    "{} : `ready` ne s'applique qu'à un service, pas à une session `type: task`",
-                    session.name
-                );
+                bail!(i18n::ready_on_task(&session.name));
             }
             if session.kind == Kind::Task {
                 if session.restart.policy == RestartPolicy::Always {
-                    bail!(
-                        "{} : `restart: always` ne s'applique qu'à un service ; une `type: task` accepte `on-failure`",
-                        session.name
-                    );
+                    bail!(i18n::restart_always_on_task(&session.name));
                 }
                 if session.restart.reset_after.is_some() {
-                    bail!(
-                        "{} : `restart.reset_after` ne s'applique qu'à un service, pas à une session `type: task`",
-                        session.name
-                    );
+                    bail!(i18n::reset_after_on_task(&session.name));
                 }
             }
             if let Some(unknown) = session.depends_on.iter().find(|d| !seen.contains(d)) {
-                bail!(
-                    "{} : dépendance inconnue dans `depends_on` : {unknown}",
-                    session.name
-                );
+                bail!(i18n::unknown_dependency(&session.name, unknown));
             }
         }
         self.check_cycles()
@@ -403,7 +384,7 @@ impl Config {
             if let Some(start) = path.iter().position(|&n| n == name) {
                 let mut cycle = path[start..].to_vec();
                 cycle.push(name);
-                bail!("dépendance circulaire : {}", cycle.join(" → "));
+                bail!(i18n::dependency_cycle(&cycle.join(" → ")));
             }
             if done.contains(name) {
                 return Ok(());
@@ -487,7 +468,7 @@ mod tests {
     fn invalid_dependencies_are_rejected() {
         assert!(
             error("sessions: [{name: a, command: x, depends_on: [b]}]")
-                .contains("dépendance inconnue")
+                .contains("unknown dependency")
         );
         assert!(error("sessions: [{name: a, command: x, depends_on: [a]}]").contains("a → a"));
         let cycle = error(
@@ -582,8 +563,8 @@ mod tests {
             ("{max_restarts: 3}", "policy"),
             ("{policy: always, max_restart: 3}", "max_restart"),
             ("{policy: always, max_restarts: 0}", "max_restarts"),
-            ("{policy: always, delay: 500ms}", "durée invalide"),
-            ("{policy: always, delay: 0}", "durée invalide"),
+            ("{policy: always, delay: 500ms}", "invalid duration"),
+            ("{policy: always, delay: 0}", "invalid duration"),
             ("{policy: always, delay: 10, max_delay: 5}", "max_delay"),
             ("{policy: always, backoff: fixed, max_delay: 5}", "fixed"),
             ("{policy: always, backoff: linear}", "linear"),

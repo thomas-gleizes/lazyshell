@@ -21,38 +21,47 @@ use crate::app::format_duration;
 use crate::client::Client;
 use crate::config::Config;
 use crate::daemon::{self, Process};
+use crate::i18n::help;
 use crate::{display_path, format_bytes, format_ports, i18n, paths};
 
 #[derive(clap::Args)]
 pub struct Options {
-    /// Se limite au daemon de ce projet : fichier de config, ou dossier (défaut : tous).
+    #[arg(help = help::ps_path(), value_name = help::path_value())]
     path: Option<PathBuf>,
-    /// Affiche aussi tous les sous-processus des sessions.
-    #[arg(short, long)]
+    #[arg(short, long, help = help::ps_all())]
     all: bool,
-    /// N'affiche que les sessions qui écoutent sur ce port TCP (code de sortie 1 sinon).
-    #[arg(long, value_name = "PORT", value_parser = clap::value_parser!(u16).range(1..))]
+    #[arg(long, value_name = "PORT", value_parser = parse_port, help = help::ps_port())]
     port: Option<u16>,
-    /// Ajoute les colonnes du groupe et de la durée d'exécution.
-    #[arg(short, long)]
+    #[arg(short, long, help = help::ps_long())]
     long: bool,
-    /// Classe les sessions de chaque daemon, de la plus gourmande à la moins gourmande.
-    #[arg(long, value_enum, value_name = "CRITERE")]
+    // La liste des valeurs est dans l'aide : celle de clap ne se traduit pas.
+    #[arg(
+        long,
+        value_enum,
+        value_name = help::criterion_value(),
+        hide_possible_values = true,
+        help = help::ps_sort()
+    )]
     sort: Option<Sort>,
-    /// Ne coupe pas les commandes à la largeur du terminal.
-    #[arg(long)]
+    #[arg(long, help = help::ps_no_trunc())]
     no_trunc: bool,
-    /// Sortie JSON, avec tous les champs, pour un script ou un agent.
-    #[arg(long)]
+    #[arg(long, help = help::ps_json())]
     json: bool,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum Sort {
-    /// CPU de la session.
+    // CPU de la session.
     Cpu,
-    /// Mémoire de tous ses processus.
+    // Mémoire de tous ses processus.
     Mem,
+}
+
+fn parse_port(text: &str) -> Result<u16, &'static str> {
+    text.parse()
+        .ok()
+        .filter(|&port| port > 0)
+        .ok_or_else(help::invalid_port)
 }
 
 /// Un daemon actif, et ce qu'il dit de lui.

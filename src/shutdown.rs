@@ -99,7 +99,7 @@ fn stop(target: &Target) -> Vec<String> {
     for (name, pid) in &sessions {
         if is_running(*pid) {
             step("✖", name, i18n::still_running());
-            remaining.push(format!("{config} : {name} (PID {pid})"));
+            remaining.push(i18n::labeled(&config, format!("{name} (PID {pid})")));
         } else {
             step("✔", name, i18n::stopped());
         }

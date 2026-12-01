@@ -149,10 +149,7 @@ impl Manager {
             .map(|s| s.name.as_str())
             .collect();
         if !blocking.is_empty() {
-            return Err(anyhow!(
-                "rechargement refusé : sessions absentes de la config mais actives : {}",
-                blocking.join(", ")
-            ));
+            return Err(anyhow!(i18n::reload_blocked(&blocking.join(", "))));
         }
 
         let shell = config.shell();
@@ -280,7 +277,7 @@ impl Manager {
             })
             .collect();
         if hits.is_empty() {
-            return Err(anyhow!("cible inconnue"));
+            return Err(anyhow!(i18n::unknown_target()));
         }
         match command {
             Command::Start(_) => self.request(&hits, Origin::User),
@@ -310,7 +307,7 @@ impl Manager {
         let session = self.find(name)?;
         session
             .subscribe()
-            .ok_or_else(|| anyhow!("{name} : aucune exécution"))
+            .ok_or_else(|| anyhow!(i18n::no_run(name)))
     }
 
     /// Variables injectées dans la session (celles de l'exécution en cours, sinon de la définition).
@@ -323,7 +320,7 @@ impl Manager {
             .sessions
             .iter_mut()
             .find(|s| s.name == name)
-            .ok_or_else(|| anyhow!("session inconnue : {name}"))?;
+            .ok_or_else(|| anyhow!(i18n::unknown_session(name)))?;
         session.resize(rows.max(1), cols.max(1));
         Ok(())
     }
@@ -336,7 +333,7 @@ impl Manager {
         self.sessions
             .iter()
             .find(|s| s.name == name)
-            .ok_or_else(|| anyhow!("session inconnue : {name}"))
+            .ok_or_else(|| anyhow!(i18n::unknown_session(name)))
     }
 
     /// Arrête toutes les sessions actives et attend leur fin.
@@ -355,13 +352,13 @@ impl ReloadReport {
         ]
         .into_iter()
         .filter(|(_, names)| !names.is_empty())
-        .map(|(label, names)| format!("{label} : {}", names.join(", ")))
+        .map(|(label, names)| i18n::labeled(label, names.join(", ")))
         .chain(self.limits.then(|| i18n::reload_limits().to_string()))
         .collect();
         if parts.is_empty() {
             i18n::reload_no_change().to_string()
         } else {
-            parts.join(" ; ")
+            i18n::join_clauses(&parts)
         }
     }
 }
