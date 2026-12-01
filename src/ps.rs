@@ -1,4 +1,5 @@
 //! `lazyshell ps` : l'arbre des processus réellement en cours, une racine par daemon actif.
+//! Sous chaque daemon, une ligne par session ; avec `-a`, aussi tous leurs sous-processus.
 //!
 //! La liste vient du système et non de la config : le daemon n'est interrogé que pour le nom
 //! et le CPU de ses sessions. Sans réponse (protocole d'une autre version), l'arbre reste complet.
@@ -28,7 +29,7 @@ struct Session {
     cpu_percent: Option<f32>,
 }
 
-/// Ce qu'on ne lit que pour les processus affichés.
+/// Ce qu'on ne lit que pour les lignes affichées.
 struct Details {
     command: String,
     ports: Vec<u16>,
@@ -49,7 +50,8 @@ enum Line {
     Process(Row),
 }
 
-pub fn print() -> Result<()> {
+/// `all` : affiche aussi les sous-processus de chaque session.
+pub fn print(all: bool) -> Result<()> {
     // Les daemons sont interrogés avant le relevé : les PID qu'ils annoncent y figureront.
     let mut found = Vec::new();
     for (config, socket) in paths::known_daemons()? {
@@ -83,9 +85,9 @@ pub fn print() -> Result<()> {
     let lines = if found.is_empty() {
         vec![i18n::no_active_daemon().to_string()]
     } else {
-        render(&found, &daemon::processes(), |pid| Details {
+        render(&found, &daemon::processes(), all, |pid, measured| Details {
             command: daemon::command_line(pid).join(" "),
-            ports: daemon::listening_ports(&[pid]),
+            ports: daemon::listening_ports(measured),
         })
     };
     for line in lines {
@@ -122,11 +124,13 @@ fn is_daemon(args: &[String]) -> bool {
         })
 }
 
-/// Les lignes à afficher : l'en-tête, puis chaque daemon suivi de l'arbre de ses sessions.
+/// Les lignes à afficher : l'en-tête, puis chaque daemon suivi de ses sessions. `details` reçoit
+/// le PID de la ligne et ceux dont elle montre les ports.
 fn render(
     daemons: &[Daemon],
     processes: &[Process],
-    details: impl Fn(u32) -> Details,
+    all: bool,
+    details: impl Fn(u32, &[u32]) -> Details,
 ) -> Vec<String> {
     let mut lines = Vec::new();
     for daemon in daemons {
@@ -139,6 +143,7 @@ fn render(
         let tree = Tree {
             daemon,
             processes,
+            all,
             details: &details,
         };
         for (index, &pid) in sessions.iter().enumerate() {
@@ -177,13 +182,14 @@ fn session_roots(daemon: &Daemon, processes: &[Process]) -> Vec<u32> {
 struct Tree<'a, F> {
     daemon: &'a Daemon,
     processes: &'a [Process],
+    all: bool,
     details: &'a F,
 }
 
-impl<F: Fn(u32) -> Details> Tree<'_, F> {
-    /// Une session : ses descendants, plus les processus restés dans sa session système après
-    /// la mort de leur parent (rattachés directement à elle).
-    fn session(&self, root: u32, last: bool, lines: &mut Vec<Line>) {
+impl<F: Fn(u32, &[u32]) -> Details> Tree<'_, F> {
+    /// Les processus d'une session : sa racine et ses descendants, plus ceux restés dans sa
+    /// session système après la mort de leur parent.
+    fn members(&self, root: u32) -> HashSet<u32> {
         let mut members: HashSet<u32> = self
             .processes
             .iter()
@@ -204,10 +210,31 @@ impl<F: Fn(u32) -> Details> Tree<'_, F> {
             }
             members.extend(more);
         }
+        members
+    }
+
+    fn session(&self, root: u32, last: bool, lines: &mut Vec<Line>) {
+        let members = self.members(root);
+        if !self.all {
+            // Une seule ligne : elle cumule la mémoire et les ports de toute la session, que le
+            // seul processus racine (souvent un shell) ne refléterait pas.
+            let (mut pids, mut memory) = (Vec::new(), 0);
+            for process in self.processes {
+                if members.contains(&process.pid) {
+                    pids.push(process.pid);
+                    memory += process.memory_bytes;
+                }
+            }
+            if let Some(process) = self.find(root) {
+                lines.push(self.line(process, "", last, memory, &pids));
+            }
+            return;
+        }
 
         let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
         for process in self.processes {
             if process.pid != root && members.contains(&process.pid) {
+                // Un orphelin est rattaché directement à la session.
                 let parent = if members.contains(&process.ppid) {
                     process.ppid
                 } else {
@@ -222,6 +249,7 @@ impl<F: Fn(u32) -> Details> Tree<'_, F> {
         self.node(root, "", last, &children, lines);
     }
 
+    /// Un processus et, sous lui, ses enfants.
     fn node(
         &self,
         pid: u32,
@@ -230,9 +258,32 @@ impl<F: Fn(u32) -> Details> Tree<'_, F> {
         children: &HashMap<u32, Vec<u32>>,
         lines: &mut Vec<Line>,
     ) {
-        let Some(process) = self.processes.iter().find(|p| p.pid == pid) else {
+        let Some(process) = self.find(pid) else {
             return;
         };
+        lines.push(self.line(process, indent, last, process.memory_bytes, &[pid]));
+
+        let indent = format!("{indent}{}", if last { "   " } else { "│  " });
+        let next = children.get(&pid).map_or(&[][..], Vec::as_slice);
+        for (index, &child) in next.iter().enumerate() {
+            self.node(child, &indent, index + 1 == next.len(), children, lines);
+        }
+    }
+
+    fn find(&self, pid: u32) -> Option<&Process> {
+        self.processes.iter().find(|p| p.pid == pid)
+    }
+
+    /// La ligne d'un processus, avec la mémoire donnée et les ports de `measured`.
+    fn line(
+        &self,
+        process: &Process,
+        indent: &str,
+        last: bool,
+        memory: u64,
+        measured: &[u32],
+    ) -> Line {
+        let pid = process.pid;
         let branch = if last { "└─" } else { "├─" };
         // Seule la racine d'une session porte son nom et son CPU.
         let session = self
@@ -242,22 +293,16 @@ impl<F: Fn(u32) -> Details> Tree<'_, F> {
             .flatten()
             .find(|s| s.pid == pid && process.ppid == self.daemon.pid);
         let name = session.map_or(String::new(), |s| format!("{} ", printable(&s.name)));
-        let details = (self.details)(pid);
-        lines.push(Line::Process(Row {
+        let details = (self.details)(pid, measured);
+        Line::Process(Row {
             label: format!("{indent}{branch} {name}{pid}"),
             cpu: session
                 .and_then(|s| s.cpu_percent)
                 .map_or(String::new(), |cpu| format!("{cpu:.1}%")),
-            memory: format_bytes(process.memory_bytes),
+            memory: format_bytes(memory),
             ports: format_ports(&details.ports),
             command: printable(&details.command),
-        }));
-
-        let indent = format!("{indent}{}", if last { "   " } else { "│  " });
-        let next = children.get(&pid).map_or(&[][..], Vec::as_slice);
-        for (index, &child) in next.iter().enumerate() {
-            self.node(child, &indent, index + 1 == next.len(), children, lines);
-        }
+        })
     }
 }
 
@@ -338,9 +383,9 @@ mod tests {
         }
     }
 
-    /// Les lignes sans les colonnes de mesure : branche, nom, PID et commande.
+    /// Les lignes de l'arbre complet sans les colonnes de mesure : branche, nom, PID et commande.
     fn tree(daemon: Daemon, processes: &[Process]) -> Vec<String> {
-        let lines = render(&[daemon], processes, |pid| Details {
+        let lines = render(&[daemon], processes, true, |pid, _| Details {
             command: format!("cmd{pid}"),
             ports: Vec::new(),
         });
@@ -377,6 +422,38 @@ mod tests {
                 "│  └─ 242 cmd242",
                 "│     └─ 243 cmd243",
                 "└─ web 238 cmd238",
+            ]
+        );
+    }
+
+    #[test]
+    fn shows_one_line_per_session_with_its_totals() {
+        let processes = [
+            process(100, 1, 100),
+            process(235, 100, 235),
+            process(238, 100, 238),
+            process(241, 235, 235),
+            // Orphelin et descendant parti ailleurs : comptés avec leur session.
+            process(242, 1, 235),
+            process(243, 241, 243),
+        ];
+        let sessions = daemon(&[(235, "api"), (238, "web")]);
+        let lines = render(&[sessions], &processes, false, |pid, measured| Details {
+            command: format!("cmd{pid}"),
+            // Le port est ouvert par un sous-processus.
+            ports: if measured.contains(&241) {
+                vec![3000]
+            } else {
+                Vec::new()
+            },
+        });
+        assert_eq!(
+            lines,
+            [
+                "PROCESS       CPU    MEMORY  PORTS  COMMAND",
+                "daemon 100  ~/demo",
+                "├─ api 235   1.5%   4.0 KiB  3000   cmd235",
+                "└─ web 238   1.5%   1.0 KiB  -      cmd238",
             ]
         );
     }
@@ -456,9 +533,11 @@ mod tests {
     #[test]
     fn aligns_columns_and_neutralizes_control_characters() {
         let processes = [process(200, 100, 200), process(201, 200, 200)];
-        let lines = render(&[daemon(&[(200, "api")])], &processes, |pid| Details {
-            command: "a\nb\x1b[2J".to_string(),
-            ports: if pid == 201 { vec![3000] } else { Vec::new() },
+        let lines = render(&[daemon(&[(200, "api")])], &processes, true, |pid, _| {
+            Details {
+                command: "a\nb\x1b[2J".to_string(),
+                ports: if pid == 201 { vec![3000] } else { Vec::new() },
+            }
         });
         assert_eq!(
             lines,
