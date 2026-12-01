@@ -217,6 +217,19 @@ pub fn status_header(state_width: usize) -> String {
     )
 }
 
+pub fn still_running() -> &'static str {
+    pick_static("toujours en cours", "still running")
+}
+
+/// Bilan d'un `shutdown` incomplet : daemons ou sessions qui ont survécu.
+pub fn still_running_after_shutdown(remaining: &[String]) -> String {
+    let remaining = remaining.join(", ");
+    pick(
+        format!("arrêt incomplet, toujours en cours : {remaining}"),
+        format!("incomplete shutdown, still running: {remaining}"),
+    )
+}
+
 pub fn session_stopped(config: &str, name: &str) -> String {
     pick(
         format!("{config} : {name} arrêtée"),

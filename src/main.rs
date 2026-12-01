@@ -11,6 +11,7 @@ mod protocol;
 mod ps;
 mod search;
 mod settings;
+mod shutdown;
 
 use std::io::{ErrorKind, Write};
 use std::path::PathBuf;
@@ -94,6 +95,8 @@ enum Cli {
     Up { path: Option<PathBuf> },
     /// Arrête toutes les sessions puis le daemon.
     Down { path: Option<PathBuf> },
+    /// Arrête tous les daemons et leurs sessions, tous projets confondus.
+    Shutdown,
     /// Met à jour lazyshell vers la dernière release (relance le script d'installation).
     Update {
         /// Tag à installer (ex. v0.2.0) ; défaut : la dernière release.
@@ -164,6 +167,7 @@ fn run() -> Result<()> {
         }
         Cli::Up { path } => up(path),
         Cli::Down { path } => down(path),
+        Cli::Shutdown => shutdown::run(),
         Cli::Update { version } => update(version),
         Cli::Logs {
             name,

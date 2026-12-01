@@ -3,6 +3,7 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 
@@ -22,6 +23,11 @@ pub struct Client {
 
 impl Client {
     pub fn connect(socket: &Path) -> Result<Self> {
+        Client::connect_within(socket, None)
+    }
+
+    /// Comme `connect`, avec `timeout` pour borner chaque attente d'une réponse du daemon.
+    pub fn connect_within(socket: &Path, timeout: Option<Duration>) -> Result<Self> {
         let mut stream = UnixStream::connect(socket).map_err(|err| match err.kind() {
             // Pas de socket, ou socket orpheline : aucun daemon n'écoute.
             ErrorKind::NotFound | ErrorKind::ConnectionRefused => anyhow!(
@@ -30,6 +36,7 @@ impl Client {
             ),
             _ => anyhow!("connexion à {} impossible : {err}", socket.display()),
         })?;
+        stream.set_read_timeout(timeout)?;
         write_handshake(&mut stream)?;
         let daemon_version =
             read_handshake(&mut stream).context("handshake avec le daemon impossible")?;

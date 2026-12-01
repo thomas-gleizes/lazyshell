@@ -225,7 +225,7 @@ pub fn print(options: Options) -> Result<()> {
 /// PID du daemon de cette socket, noté dans son verrou. Les fichiers d'un daemon tué restent :
 /// on vérifie que la socket répond et que ce PID désigne toujours un daemon. Prendre le verrou
 /// pour le savoir ferait échouer un daemon qui démarre au même instant.
-fn daemon_pid(socket: &Path) -> Option<u32> {
+pub fn daemon_pid(socket: &Path) -> Option<u32> {
     UnixStream::connect(socket).ok()?;
     let pid = std::fs::read_to_string(paths::lock_for(socket))
         .ok()?
