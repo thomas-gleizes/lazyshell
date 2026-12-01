@@ -1189,7 +1189,7 @@ fn status_display(session: &SessionInfo) -> (&'static str, Color, String) {
     (symbol, color, label)
 }
 
-fn format_duration(secs: u64) -> String {
+pub fn format_duration(secs: u64) -> String {
     match secs {
         0..60 => format!("{secs}s"),
         60..3600 => format!("{}m{:02}s", secs / 60, secs % 60),

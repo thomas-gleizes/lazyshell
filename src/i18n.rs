@@ -182,23 +182,26 @@ pub fn no_process() -> &'static str {
     pick_static("aucun processus", "no process")
 }
 
-/// Titre de la colonne de l'arbre de `ps`.
+// Titres des colonnes de `ps`.
+
 pub fn ps_process_column() -> &'static str {
     pick_static("PROCESSUS", "PROCESS")
 }
 
-pub fn ps_header(process_width: usize, ports_width: usize) -> String {
-    let process = ps_process_column();
-    pick(
-        format!(
-            "{process:<process_width$} {:>6} {:>9}  {:<ports_width$}  COMMANDE",
-            "CPU", "MÉMOIRE", "PORTS"
-        ),
-        format!(
-            "{process:<process_width$} {:>6} {:>9}  {:<ports_width$}  COMMAND",
-            "CPU", "MEMORY", "PORTS"
-        ),
-    )
+pub fn ps_group_column() -> &'static str {
+    pick_static("GROUPE", "GROUP")
+}
+
+pub fn ps_uptime_column() -> &'static str {
+    pick_static("DURÉE", "UPTIME")
+}
+
+pub fn ps_memory_column() -> &'static str {
+    pick_static("MÉMOIRE", "MEMORY")
+}
+
+pub fn ps_command_column() -> &'static str {
+    pick_static("COMMANDE", "COMMAND")
 }
 
 pub fn status_header(state_width: usize) -> String {

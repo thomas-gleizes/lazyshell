@@ -11,9 +11,11 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Result, bail};
 
+use crate::app::format_duration;
 use crate::client::Client;
 use crate::config::Config;
 use crate::daemon::{self, Process};
@@ -29,6 +31,9 @@ pub struct Options {
     /// N'affiche que les sessions qui écoutent sur ce port TCP (code de sortie 1 sinon).
     #[arg(long, value_name = "PORT", value_parser = clap::value_parser!(u16).range(1..))]
     port: Option<u16>,
+    /// Ajoute les colonnes du groupe et de la durée d'exécution.
+    #[arg(short, long)]
+    long: bool,
     /// Classe les sessions de chaque daemon, de la plus gourmande à la moins gourmande.
     #[arg(long, value_enum, value_name = "CRITERE")]
     sort: Option<Sort>,
@@ -54,6 +59,8 @@ struct Daemon {
 struct Announced {
     pid: u32,
     name: String,
+    group: String,
+    uptime: Duration,
     cpu_percent: Option<f32>,
 }
 
@@ -73,6 +80,8 @@ struct DaemonView {
 
 struct SessionView {
     name: Option<String>,
+    group: Option<String>,
+    uptime_secs: Option<u64>,
     cpu_percent: Option<f32>,
     /// Cumul de tous les processus de la session, comme `ports`.
     memory_bytes: u64,
@@ -95,6 +104,8 @@ struct ProcessView {
 struct Row {
     /// Branche de l'arbre, nom de session éventuel et PID.
     label: String,
+    group: String,
+    uptime: String,
     cpu: String,
     memory: String,
     ports: String,
@@ -130,6 +141,8 @@ pub fn print(options: Options) -> Result<()> {
                         Some(Announced {
                             pid: info.pid?,
                             name: info.name,
+                            group: info.group,
+                            uptime: info.uptime,
                             cpu_percent: info.usage.map(|usage| usage.cpu_percent),
                         })
                     })
@@ -171,7 +184,7 @@ pub fn print(options: Options) -> Result<()> {
     let lines = if views.is_empty() {
         vec![i18n::no_active_daemon().to_string()]
     } else {
-        render(&views)
+        render(&views, options.long)
     };
     for line in lines {
         // `lazyshell ps | head` : le lecteur est parti, ce n'est pas une erreur.
@@ -290,6 +303,8 @@ impl System<'_> {
         let announced = daemon.announced.iter().flatten().find(|s| s.pid == root);
         Some(SessionView {
             name: announced.map(|s| s.name.clone()),
+            group: announced.map(|s| s.group.clone()),
+            uptime_secs: announced.map(|s| s.uptime.as_secs()),
             cpu_percent: announced.and_then(|s| s.cpu_percent),
             memory_bytes,
             ports: (self.ports)(&pids),
@@ -365,8 +380,9 @@ impl System<'_> {
     }
 }
 
-/// Les lignes à afficher : l'en-tête, puis chaque daemon suivi de ses sessions.
-fn render(daemons: &[DaemonView]) -> Vec<String> {
+/// Les lignes à afficher : l'en-tête, puis chaque daemon suivi de ses sessions. `long` ajoute
+/// leur groupe et leur durée.
+fn render(daemons: &[DaemonView], long: bool) -> Vec<String> {
     let mut lines = Vec::new();
     for daemon in daemons {
         let folder = printable(&display_path(&daemon.folder));
@@ -379,7 +395,7 @@ fn render(daemons: &[DaemonView]) -> Vec<String> {
             session_lines(session, index + 1 == daemon.sessions.len(), &mut lines);
         }
     }
-    columns(lines)
+    columns(lines, long)
 }
 
 fn session_lines(session: &SessionView, last: bool, lines: &mut Vec<Line>) {
@@ -395,6 +411,10 @@ fn session_lines(session: &SessionView, last: bool, lines: &mut Vec<Line>) {
         None => (session.memory_bytes, &session.ports),
     };
     let mut row = row(process, "", last, &name, memory, ports);
+    // Un daemon qui ne répond pas ne dit ni le groupe ni la durée.
+    let unknown = || "-".to_string();
+    row.group = session.group.as_deref().map_or_else(unknown, printable);
+    row.uptime = session.uptime_secs.map_or_else(unknown, format_duration);
     row.cpu = session
         .cpu_percent
         .map_or(String::new(), |cpu| format!("{cpu:.1}%"));
@@ -424,6 +444,8 @@ fn row(
     let branch = if last { "└─" } else { "├─" };
     Row {
         label: format!("{indent}{branch} {name}{}", process.pid),
+        group: String::new(),
+        uptime: String::new(),
         cpu: String::new(),
         memory: format_bytes(memory),
         ports: format_ports(ports),
@@ -440,31 +462,53 @@ fn printable(text: &str) -> String {
 }
 
 /// Aligne les colonnes des processus ; les lignes de daemon restent libres.
-fn columns(lines: Vec<Line>) -> Vec<String> {
+fn columns(lines: Vec<Line>, long: bool) -> Vec<String> {
+    let header = Row {
+        label: i18n::ps_process_column().to_string(),
+        group: i18n::ps_group_column().to_string(),
+        uptime: i18n::ps_uptime_column().to_string(),
+        cpu: "CPU".to_string(),
+        memory: i18n::ps_memory_column().to_string(),
+        ports: "PORTS".to_string(),
+        command: i18n::ps_command_column().to_string(),
+    };
     let rows = || {
         lines.iter().filter_map(|line| match line {
             Line::Process(row) => Some(row),
             Line::Daemon(_) => None,
         })
     };
-    let width = |field: fn(&Row) -> &str| rows().map(|row| field(row).chars().count()).max();
+    let width = |field: fn(&Row) -> &str| {
+        let cells = rows().chain([&header]);
+        cells
+            .map(|row| field(row).chars().count())
+            .max()
+            .unwrap_or(0)
+    };
     let label = width(|row| &row.label);
-    let ports = width(|row| &row.ports).unwrap_or(0).max("PORTS".len());
+    let group = width(|row| &row.group);
+    let uptime = width(|row| &row.uptime);
+    let ports = width(|row| &row.ports);
+    let format = |row: &Row| {
+        let mut text = format!("{:<label$}", row.label);
+        if long {
+            text += &format!(" {:<group$}  {:>uptime$}", row.group, row.uptime);
+        }
+        text + &format!(
+            " {:>6} {:>9}  {:<ports$}  {}",
+            row.cpu, row.memory, row.ports, row.command
+        )
+    };
 
     let mut out = Vec::with_capacity(lines.len() + 1);
     // Sans aucun processus, il n'y a pas de colonnes à nommer.
-    let label = label.map(|width| width.max(i18n::ps_process_column().chars().count()));
-    if let Some(label) = label {
-        out.push(i18n::ps_header(label, ports));
+    if rows().next().is_some() {
+        out.push(format(&header));
     }
-    let label = label.unwrap_or(0);
     for line in &lines {
         out.push(match line {
             Line::Daemon(text) => text.clone(),
-            Line::Process(row) => format!(
-                "{:<label$} {:>6} {:>9}  {:<ports$}  {}",
-                row.label, row.cpu, row.memory, row.ports, row.command
-            ),
+            Line::Process(row) => format(row),
         });
     }
     out
@@ -490,6 +534,8 @@ mod tests {
             .map(|&(pid, name)| Announced {
                 pid,
                 name: name.to_string(),
+                group: "back".to_string(),
+                uptime: Duration::from_secs(75),
                 cpu_percent: Some(1.5),
             })
             .collect();
@@ -525,7 +571,7 @@ mod tests {
 
     /// Les lignes de l'arbre complet sans les colonnes de mesure : branche, nom, PID et commande.
     fn tree(daemon: Daemon, processes: &[Process]) -> Vec<String> {
-        let lines = render(&view(daemon, processes, true, |_| Vec::new()));
+        let lines = render(&view(daemon, processes, true, |_| Vec::new()), false);
         lines
             .iter()
             .skip(usize::from(lines[0].starts_with("PROCESS")))
@@ -576,13 +622,14 @@ mod tests {
         ];
         let sessions = daemon(&[(235, "api"), (238, "web")]);
         // Le port est ouvert par un sous-processus.
-        let lines = render(&view(sessions, &processes, false, |measured| {
+        let views = view(sessions, &processes, false, |measured| {
             if measured.contains(&241) {
                 vec![3000]
             } else {
                 Vec::new()
             }
-        }));
+        });
+        let lines = render(&views, false);
         assert_eq!(
             lines,
             [
@@ -613,7 +660,7 @@ mod tests {
         let mut views = view(sessions, &processes, false, listening);
         keep_port(&mut views, 3000);
         assert_eq!(
-            render(&views)[1..],
+            render(&views, false)[1..],
             [
                 "daemon 100  /srv/demo",
                 "└─ api 200   1.5%   2.0 KiB  3000   cmd200"
@@ -647,6 +694,26 @@ mod tests {
         // `c` a deux processus ; `b` et `a`, à égalité, gardent leur ordre.
         sort_sessions(&mut views, Sort::Mem);
         assert_eq!(names(&views), ["c", "b", "a"]);
+    }
+
+    #[test]
+    fn long_adds_the_group_and_the_uptime_of_the_sessions() {
+        let processes = [process(200, 100, 200), process(201, 200, 200)];
+        let views = view(daemon(&[(200, "api")]), &processes, true, |_| Vec::new());
+        assert_eq!(
+            render(&views, true),
+            [
+                "PROCESS    GROUP  UPTIME    CPU    MEMORY  PORTS  COMMAND",
+                "daemon 100  /srv/demo",
+                "└─ api 200 back    1m15s   1.5%   1.0 KiB  -      cmd200",
+                "   └─ 201                         1.0 KiB  -      cmd201",
+            ]
+        );
+        let silent = view(silent_daemon(), &processes, false, |_| Vec::new());
+        assert_eq!(
+            render(&silent, true)[2],
+            "└─ 200  -           -          2.0 KiB  -      cmd200"
+        );
     }
 
     #[test]
@@ -735,7 +802,7 @@ mod tests {
                 }
             },
         };
-        let lines = render(&collect(&[daemon(&[(200, "api")])], &system, true));
+        let lines = render(&collect(&[daemon(&[(200, "api")])], &system, true), false);
         assert_eq!(
             lines,
             [
