@@ -250,7 +250,7 @@ the current directory.
 |---|---|
 | `lazyshell [path]` | Open the TUI (starts the daemon if a `lazyshell.yml` is found; from outside a project, attaches to a running daemon). |
 | `lazyshell status` | Sessions of the project: group, state, PID, CPU, memory, listening ports. |
-| `lazyshell ps [-a]` | Sessions of **all** daemons, like `docker ps` (`-a` includes stopped ones). |
+| `lazyshell ps` | Tree of the running processes under **every** daemon: PID, CPU (per session), memory, listening ports and command. |
 | `lazyshell start\|stop\|restart <name> [-g]` | Act on a session, or a group with `-g`. |
 | `lazyshell kill [-a]` | Stop every running session of the project (`-a`: of all projects). |
 | `lazyshell logs <name> [-f] [-n N] [--raw]` | Print the output as plain text; `-f` follows, `-n` limits to the last N lines, `--raw` keeps ANSI sequences. |
