@@ -1,5 +1,6 @@
-//! `lazyshell ps` : l'arbre des processus réellement en cours, une racine par daemon actif.
-//! Sous chaque daemon, une ligne par session ; avec `-a`, aussi tous leurs sous-processus.
+//! `lazyshell ps` : l'arbre des processus réellement en cours, une racine par daemon actif (ou
+//! le seul daemon du projet donné). Sous chaque daemon, une ligne par session ; avec `-a`, aussi
+//! tous leurs sous-processus.
 //!
 //! La liste vient du système et non de la config : le daemon n'est interrogé que pour le nom
 //! et le CPU de ses sessions. Sans réponse (protocole d'une autre version), l'arbre reste complet.
@@ -14,8 +15,18 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 
 use crate::client::Client;
+use crate::config::Config;
 use crate::daemon::{self, Process};
 use crate::{display_path, format_bytes, format_ports, i18n, paths};
+
+#[derive(clap::Args)]
+pub struct Options {
+    /// Se limite au daemon de ce projet : fichier de config, ou dossier (défaut : tous).
+    path: Option<PathBuf>,
+    /// Affiche aussi tous les sous-processus des sessions.
+    #[arg(short, long)]
+    all: bool,
+}
 
 /// Un daemon actif, et ce qu'il dit de lui.
 struct Daemon {
@@ -81,11 +92,17 @@ enum Line {
     Process(Row),
 }
 
-/// `all` : affiche aussi les sous-processus de chaque session.
-pub fn print(all: bool) -> Result<()> {
+pub fn print(options: Options) -> Result<()> {
+    let wanted = match &options.path {
+        Some(path) => Some(paths::socket_for(&Config::resolve_file(path)?)?),
+        None => None,
+    };
     // Les daemons sont interrogés avant le relevé : les PID qu'ils annoncent y figureront.
     let mut found = Vec::new();
     for (config, socket) in paths::known_daemons()? {
+        if wanted.as_ref().is_some_and(|wanted| *wanted != socket) {
+            continue;
+        }
         let Some(pid) = daemon_pid(&socket) else {
             continue;
         };
@@ -111,6 +128,13 @@ pub fn print(all: bool) -> Result<()> {
         });
     }
 
+    // Le daemon demandé ne tourne pas : même erreur que `status`.
+    if let Some(socket) = &wanted
+        && found.is_empty()
+    {
+        Client::connect(socket)?;
+    }
+
     let mut out = std::io::stdout().lock();
     let lines = if found.is_empty() {
         vec![i18n::no_active_daemon().to_string()]
@@ -121,7 +145,7 @@ pub fn print(all: bool) -> Result<()> {
             command: &daemon::command_line,
             ports: &daemon::listening_ports,
         };
-        render(&collect(&found, &system, all))
+        render(&collect(&found, &system, options.all))
     };
     for line in lines {
         // `lazyshell ps | head` : le lecteur est parti, ce n'est pas une erreur.

@@ -53,11 +53,7 @@ enum Cli {
     /// Affiche l'état des sessions du daemon.
     Status { path: Option<PathBuf> },
     /// Affiche en arbre les sessions en cours, sous chaque daemon actif.
-    Ps {
-        /// Affiche aussi tous les sous-processus des sessions.
-        #[arg(short, long)]
-        all: bool,
-    },
+    Ps(ps::Options),
     /// Arrête toutes les sessions en cours d'une config (défaut : dossier courant).
     Kill {
         path: Option<PathBuf>,
@@ -156,7 +152,7 @@ fn run() -> Result<()> {
             let (config, base) = config::Config::load(&path)?;
             daemon::serve(&config, &base, &file, &socket, auto_exit, settings.output)
         }
-        Cli::Ps { all } => ps::print(all),
+        Cli::Ps(options) => ps::print(options),
         Cli::Kill { path, all } => kill(path, all),
         Cli::Status { path } => print_status(&mut connect(path)?),
         Cli::Start(t) => connect(t.path.clone())?.command(Command::Start(t.target())),
