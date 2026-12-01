@@ -29,6 +29,17 @@ pub struct Options {
     /// N'affiche que les sessions qui écoutent sur ce port TCP (code de sortie 1 sinon).
     #[arg(long, value_name = "PORT", value_parser = clap::value_parser!(u16).range(1..))]
     port: Option<u16>,
+    /// Classe les sessions de chaque daemon, de la plus gourmande à la moins gourmande.
+    #[arg(long, value_enum, value_name = "CRITERE")]
+    sort: Option<Sort>,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Sort {
+    /// CPU de la session.
+    Cpu,
+    /// Mémoire de tous ses processus.
+    Mem,
 }
 
 /// Un daemon actif, et ce qu'il dit de lui.
@@ -152,6 +163,10 @@ pub fn print(options: Options) -> Result<()> {
         }
     }
 
+    if let Some(by) = options.sort {
+        sort_sessions(&mut views, by);
+    }
+
     let mut out = std::io::stdout().lock();
     let lines = if views.is_empty() {
         vec![i18n::no_active_daemon().to_string()]
@@ -219,6 +234,19 @@ fn keep_port(daemons: &mut Vec<DaemonView>, port: u16) {
             .retain(|session| session.ports.contains(&port));
     }
     daemons.retain(|daemon| !daemon.sessions.is_empty());
+}
+
+/// Ordre décroissant, à égalité dans l'ordre du daemon ; un CPU inconnu passe en dernier.
+fn sort_sessions(daemons: &mut [DaemonView], by: Sort) {
+    for daemon in daemons {
+        daemon.sessions.sort_by(|a, b| match by {
+            Sort::Cpu => {
+                let cpu = |s: &SessionView| s.cpu_percent.unwrap_or(-1.0);
+                cpu(b).total_cmp(&cpu(a))
+            }
+            Sort::Mem => b.memory_bytes.cmp(&a.memory_bytes),
+        });
+    }
 }
 
 /// Les processus racines des sessions : ceux qu'annonce le daemon, dans son ordre. S'il ne
@@ -593,6 +621,32 @@ mod tests {
         );
         keep_port(&mut views, 4000);
         assert!(views.is_empty());
+    }
+
+    #[test]
+    fn sorts_the_sessions_from_the_greediest() {
+        let processes = [
+            process(200, 100, 200),
+            process(210, 100, 210),
+            process(220, 100, 220),
+            process(221, 220, 220),
+        ];
+        let sessions = daemon(&[(200, "a"), (210, "b"), (220, "c")]);
+        let mut views = view(sessions, &processes, false, |_| Vec::new());
+        views[0].sessions[0].cpu_percent = None;
+        views[0].sessions[2].cpu_percent = Some(0.5);
+        let names = |views: &[DaemonView]| -> Vec<String> {
+            views[0]
+                .sessions
+                .iter()
+                .filter_map(|s| s.name.clone())
+                .collect()
+        };
+        sort_sessions(&mut views, Sort::Cpu);
+        assert_eq!(names(&views), ["b", "c", "a"]);
+        // `c` a deux processus ; `b` et `a`, à égalité, gardent leur ordre.
+        sort_sessions(&mut views, Sort::Mem);
+        assert_eq!(names(&views), ["c", "b", "a"]);
     }
 
     #[test]
