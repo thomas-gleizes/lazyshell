@@ -319,6 +319,8 @@ impl App {
             let icon = match info.state {
                 State::NotStarted | State::Exited(0) => '○',
                 State::Running => '●',
+                State::Starting => '◐',
+                State::NotReady => '⚠',
                 State::Stopping => '◌',
                 State::Waiting => '◔',
                 State::Restarting { .. } => '↻',
@@ -343,7 +345,12 @@ impl App {
         let active = |infos: &[SessionInfo]| {
             infos
                 .iter()
-                .filter(|info| matches!(info.state, State::Running | State::Stopping))
+                .filter(|info| {
+                    matches!(
+                        info.state,
+                        State::Running | State::Starting | State::NotReady | State::Stopping
+                    )
+                })
                 .count()
         };
         let mut entries = Vec::new();
@@ -1171,6 +1178,16 @@ fn status_display(session: &SessionInfo) -> (&'static str, Color, String) {
             format!("{} ~", format_duration(session.uptime.as_secs())),
         ),
         State::Running => ("●", Color::Green, format_duration(session.uptime.as_secs())),
+        State::Starting => (
+            "◐",
+            Color::Yellow,
+            format!(
+                "{} {}",
+                i18n::starting(),
+                format_duration(session.uptime.as_secs())
+            ),
+        ),
+        State::NotReady => ("⚠", Color::Yellow, i18n::not_ready().into()),
         State::Stopping => ("◌", Color::Yellow, i18n::stopping().into()),
         State::Exited(0) => ("○", Color::DarkGray, i18n::finished().into()),
         State::Exited(code) => ("●", Color::Red, i18n::failed(code)),

@@ -69,7 +69,18 @@ pub fn failed(code: i32) -> String {
 
 pub fn running(secs: u64) -> String {
     let uptime = crate::app::format_duration(secs);
-    pick(format!("en cours ({uptime})"), format!("running ({uptime})"))
+    pick(
+        format!("en cours ({uptime})"),
+        format!("running ({uptime})"),
+    )
+}
+
+pub fn starting() -> &'static str {
+    pick_static("démarrage…", "starting…")
+}
+
+pub fn not_ready() -> &'static str {
+    pick_static("pas prête", "not ready")
 }
 
 pub fn waiting() -> &'static str {

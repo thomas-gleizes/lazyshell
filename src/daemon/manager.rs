@@ -4,6 +4,7 @@ use std::time::Duration;
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 
+use super::probe::Readiness;
 use super::schedule::{Origin, Wait};
 use super::session::{Session, Status, Subscription, shutdown};
 use super::usage::Usage;
@@ -27,6 +28,10 @@ pub enum Command {
 pub enum State {
     NotStarted,
     Running,
+    /// Processus lancé, sonde `ready` pas encore réussie.
+    Starting,
+    /// Processus toujours lancé, mais sonde `ready` expirée sans succès.
+    NotReady,
     Stopping,
     Exited(i32),
     /// Démarrage en attente des dépendances.
@@ -210,7 +215,11 @@ impl Manager {
                     (Some(Wait::On(_)), _) => State::Waiting,
                     (Some(_), _) => State::Blocked,
                     (None, None) => State::NotStarted,
-                    (None, Some(Status::Running)) => State::Running,
+                    (None, Some(Status::Running)) => match session.readiness() {
+                        Readiness::Ready => State::Running,
+                        Readiness::Probing => State::Starting,
+                        Readiness::TimedOut => State::NotReady,
+                    },
                     (None, Some(Status::Stopping)) => State::Stopping,
                     (None, Some(Status::Exited(code))) => match session.next_restart() {
                         Some((delay, attempt)) => State::Restarting {

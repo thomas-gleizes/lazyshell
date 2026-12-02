@@ -427,10 +427,11 @@ mod tests {
         );
         f.start("app");
         f.tick_for(Duration::from_millis(200));
-        assert_eq!(f.state("db"), State::Running);
+        assert_eq!(f.state("db"), State::Starting);
         assert_eq!(f.state("app"), State::Waiting);
         f.touch("up");
         f.wait_for("app", State::Running);
+        assert_eq!(f.state("db"), State::Running);
     }
 
     #[test]
@@ -445,7 +446,7 @@ mod tests {
         let db_run = f.run_id("db");
         f.wait_for("app", State::Blocked);
         assert_eq!(f.blocked_on("app"), ("db".into(), Cause::NotReady));
-        assert_eq!(f.state("db"), State::Running);
+        assert_eq!(f.state("db"), State::NotReady);
         // Redemander l'application rejoue la sonde sans relancer le service.
         f.touch("up");
         f.start("app");
@@ -695,7 +696,7 @@ mod tests {
         f.wait_exit("db");
         std::fs::remove_file(f.dir.join("up")).unwrap();
         f.start("app");
-        assert_eq!(f.state("db"), State::Running);
+        assert_eq!(f.state("db"), State::Starting);
         assert_eq!(f.info("app").wait, Some(Wait::On(vec!["db".into()])));
         f.touch("up");
         f.wait_for("app", State::Running);

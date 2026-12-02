@@ -257,6 +257,8 @@ fn state_icon(info: &SessionInfo) -> &'static str {
     match info.state {
         State::NotStarted | State::Exited(0) => "○",
         State::Running => "●",
+        State::Starting => "◐",
+        State::NotReady => "⚠",
         State::Stopping => "◌",
         State::Waiting => "◔",
         State::Restarting { .. } => "↻",
@@ -478,6 +480,12 @@ fn state_label(info: &SessionInfo) -> String {
     match info.state {
         State::NotStarted => i18n::stopped().to_string(),
         State::Running => i18n::running(info.uptime.as_secs()),
+        State::Starting => format!(
+            "{} ({})",
+            i18n::starting(),
+            crate::app::format_duration(info.uptime.as_secs())
+        ),
+        State::NotReady => i18n::not_ready().to_string(),
         State::Stopping => i18n::stopping().to_string(),
         State::Exited(0) => i18n::finished().to_string(),
         State::Exited(code) => i18n::failed(code),
@@ -506,7 +514,11 @@ fn state_detail(info: &SessionInfo) -> String {
 fn is_active(info: &SessionInfo) -> bool {
     matches!(
         info.state,
-        State::Running | State::Stopping | State::Restarting { .. }
+        State::Running
+            | State::Starting
+            | State::NotReady
+            | State::Stopping
+            | State::Restarting { .. }
     ) || info.wait.is_some()
 }
 
