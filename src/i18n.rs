@@ -68,7 +68,8 @@ pub fn failed(code: i32) -> String {
 }
 
 pub fn running(secs: u64) -> String {
-    pick(format!("en cours ({secs}s)"), format!("running ({secs}s)"))
+    let uptime = crate::app::format_duration(secs);
+    pick(format!("en cours ({uptime})"), format!("running ({uptime})"))
 }
 
 pub fn waiting() -> &'static str {

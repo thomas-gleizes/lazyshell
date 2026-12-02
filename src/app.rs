@@ -1196,7 +1196,23 @@ pub fn format_duration(secs: u64) -> String {
     match secs {
         0..60 => format!("{secs}s"),
         60..3600 => format!("{}m{:02}s", secs / 60, secs % 60),
-        _ => format!("{}h{:02}m", secs / 3600, secs % 3600 / 60),
+        3600..86_400 => format!("{}h{:02}m", secs / 3600, secs % 3600 / 60),
+        _ => format!("{}d{:02}h", secs / 86_400, secs % 86_400 / 3600),
+    }
+}
+
+#[cfg(test)]
+mod format_duration_tests {
+    use super::format_duration;
+
+    #[test]
+    fn picks_seconds_minutes_hours_then_days() {
+        assert_eq!(format_duration(45), "45s");
+        assert_eq!(format_duration(185), "3m05s");
+        assert_eq!(format_duration(4500), "1h15m");
+        assert_eq!(format_duration(86_399), "23h59m");
+        assert_eq!(format_duration(86_400), "1d00h");
+        assert_eq!(format_duration(183_600), "2d03h");
     }
 }
 
