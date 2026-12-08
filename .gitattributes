@@ -1,0 +1,3 @@
+# Scripts exécutés par sh/python : toujours en LF, même avec core.autocrlf=true (WSL).
+*.sh text eol=lf
+*.py text eol=lf
