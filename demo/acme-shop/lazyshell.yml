@@ -6,15 +6,24 @@ filters:
     include: 'ERROR|WARN'
 sessions:
   - name: install
+    title: Install dependencies
+    short_title: Install
+    alias: i
     group: setup
     type: task
     command: sh scripts/install.sh
   - name: db
+    title: PostgreSQL database
+    short_title: Postgres
+    alias: pg
     group: backend
     command: sh scripts/db.sh
     ready:
       command: sleep 3
   - name: api
+    title: REST API server
+    short_title: API
+    alias: a
     group: backend
     command: python3 -u scripts/api.py
     depends_on: [install, db]
@@ -23,11 +32,17 @@ sessions:
       PORT: "4000"
       LOG_LEVEL: debug
   - name: worker
+    title: Background worker
+    short_title: Worker
+    alias: w
     group: backend
     command: sh scripts/worker.sh
     depends_on: [db]
     autostart: true
   - name: web
+    title: Storefront web app
+    short_title: Web
+    alias: fe
     group: frontend
     command: sh scripts/web.sh
     depends_on: [api]
@@ -35,10 +50,16 @@ sessions:
     env:
       PORT: "5173"
   - name: tests
+    title: Unit tests
+    short_title: Tests
+    alias: t
     group: checks
     type: task
     command: sh scripts/tests.sh
   - name: e2e
+    title: End-to-end suite
+    short_title: E2E
+    alias: e
     group: checks
     type: task
     command: echo "running end-to-end suite"
