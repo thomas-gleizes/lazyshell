@@ -230,6 +230,24 @@ pub fn logs_raw() -> &'static str {
     )
 }
 
+pub fn filter_value() -> &'static str {
+    pick_static("FILTRE", "FILTER")
+}
+
+pub fn logs_filter() -> &'static str {
+    pick_static(
+        "Ne garde que les lignes passant le filtre nommé du `lazyshell.yml` (répétable : tous doivent passer), avant `-n`",
+        "Only keep the lines passing the named filter from `lazyshell.yml` (repeatable: all must pass), applied before `-n`",
+    )
+}
+
+pub fn logs_list_filters() -> &'static str {
+    pick_static(
+        "Liste les filtres disponibles (ceux de la session si elle est donnée) et quitte",
+        "List the available filters (those of the session if given) and exit",
+    )
+}
+
 pub fn env() -> &'static str {
     pick_static(
         "Affiche les variables d'environnement injectées dans une session (`CLÉ=valeur`)",

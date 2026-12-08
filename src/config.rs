@@ -5,6 +5,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Deserializer, de};
 
+use crate::filter::Filter;
 use crate::i18n;
 
 const DEFAULT_FILES: [&str; 2] = ["lazyshell.yml", "lazyshell.yaml"];
@@ -21,6 +22,9 @@ pub struct Config {
     /// Fichiers d'env (`.env`) appliqués à toutes les sessions.
     #[serde(default)]
     pub env_file: EnvFiles,
+    /// Filtres de lignes nommés, utilisables par `logs --filter` et la TUI.
+    #[serde(default)]
+    pub filters: Vec<Filter>,
     pub sessions: Vec<SessionConfig>,
 }
 
@@ -270,6 +274,9 @@ pub struct SessionConfig {
     pub ready: Option<ReadyConfig>,
     #[serde(default)]
     pub restart: RestartConfig,
+    /// Filtres proposés pour cette session ; vide : tous.
+    #[serde(default)]
+    pub filters: Vec<String>,
 }
 
 impl Config {
@@ -313,17 +320,37 @@ impl Config {
     /// Charge la config. Retourne aussi le dossier de base servant à résoudre les `cwd` relatifs.
     pub fn load(path: &Path) -> Result<(Config, PathBuf)> {
         let file = Self::resolve_file(path)?;
-        let text = std::fs::read_to_string(&file).with_context(|| i18n::read_failed(&file))?;
-        let mut config: Config =
-            serde_yaml::from_str(&text).with_context(|| i18n::invalid_config(&file))?;
-        config.validate()?;
-
+        let mut config = Self::parse(&file)?;
         let base = file
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("."));
         config.resolve_env(&base)?;
         Ok((config, base))
+    }
+
+    /// Lit et valide le fichier sans résoudre les fichiers d'env : suffit aux lecteurs qui ne
+    /// lancent rien (filtres de `logs` et de la TUI). `file` est déjà résolu.
+    pub fn parse(file: &Path) -> Result<Config> {
+        let text = std::fs::read_to_string(file).with_context(|| i18n::read_failed(file))?;
+        let config: Config =
+            serde_yaml::from_str(&text).with_context(|| i18n::invalid_config(file))?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// Filtres proposés pour une session : ceux qu'elle déclare, ou tous.
+    pub fn filters_for(&self, session: &str) -> Vec<&Filter> {
+        let wanted = self
+            .sessions
+            .iter()
+            .find(|s| s.name == session)
+            .map(|s| s.filters.as_slice())
+            .unwrap_or_default();
+        self.filters
+            .iter()
+            .filter(|f| wanted.is_empty() || wanted.contains(&f.name))
+            .collect()
     }
 
     /// Fusionne dans `env` de chaque session : fichiers racine < fichiers de la session < `env` en ligne.
@@ -354,7 +381,16 @@ impl Config {
                 bail!(i18n::duplicate_session(&session.name));
             }
         }
+        let mut filter_names = HashSet::new();
+        for filter in &self.filters {
+            if !filter_names.insert(&filter.name) {
+                bail!(i18n::duplicate_filter(&filter.name));
+            }
+        }
         for session in &self.sessions {
+            if let Some(unknown) = session.filters.iter().find(|f| !filter_names.contains(f)) {
+                bail!(i18n::unknown_filter_in_session(&session.name, unknown));
+            }
             if session.kind == Kind::Task && session.ready.is_some() {
                 bail!(i18n::ready_on_task(&session.name));
             }
@@ -430,6 +466,42 @@ mod tests {
 
     fn error(yaml: &str) -> String {
         parse(yaml).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn filters_are_read_and_scoped_to_sessions() {
+        let config = parse(
+            "filters:
+  - {name: errors, include: 'ERROR|WARN'}
+  - {name: quiet, exclude: health}
+sessions:
+  - {name: api, command: x, filters: [errors]}
+  - {name: web, command: x}",
+        )
+        .unwrap();
+        let names = |session: &str| -> Vec<String> {
+            config
+                .filters_for(session)
+                .iter()
+                .map(|f| f.name.clone())
+                .collect()
+        };
+        assert_eq!(names("api"), ["errors"]);
+        assert_eq!(names("web"), ["errors", "quiet"]);
+    }
+
+    #[test]
+    fn invalid_filters_are_refused() {
+        let with = |filters: &str, session: &str| {
+            error(&format!(
+                "filters: {filters}\nsessions:\n  - {{name: a, command: x{session}}}"
+            ))
+        };
+        assert!(with("[{name: f}]", "").contains("include"));
+        assert!(with("[{name: f, include: '('}]", "").contains("include"));
+        assert!(with("[{name: f, include: a, nope: 1}]", "").contains("nope"));
+        assert!(with("[{name: f, include: a}, {name: f, exclude: b}]", "").contains("f"));
+        assert!(with("[{name: f, include: a}]", ", filters: [g]").contains("g"));
     }
 
     #[test]

@@ -186,6 +186,46 @@ pub fn unknown_dependency(name: &str, dependency: &str) -> String {
     )
 }
 
+pub fn duplicate_filter(name: &str) -> String {
+    pick(
+        format!("nom de filtre en double : {name}"),
+        format!("duplicate filter name: {name}"),
+    )
+}
+
+pub fn unknown_filter_in_session(session: &str, filter: &str) -> String {
+    pick(
+        format!("{session} : filtre inconnu dans `filters` : {filter}"),
+        format!("{session}: unknown filter in `filters`: {filter}"),
+    )
+}
+
+pub fn filter_without_pattern(name: &str) -> String {
+    pick(
+        format!("filtre {name} : `include` ou `exclude` est requis"),
+        format!("filter {name}: `include` or `exclude` is required"),
+    )
+}
+
+pub fn invalid_filter_pattern(name: &str, key: &str, err: &dyn std::fmt::Display) -> String {
+    pick(
+        format!("filtre {name} : `{key}` n'est pas une expression régulière valide : {err}"),
+        format!("filter {name}: `{key}` is not a valid regular expression: {err}"),
+    )
+}
+
+pub fn unknown_filter(name: &str, available: &[String]) -> String {
+    let list = if available.is_empty() {
+        pick("aucun".into(), "none".into())
+    } else {
+        available.join(", ")
+    };
+    pick(
+        format!("filtre inconnu : {name} (disponibles : {list})"),
+        format!("unknown filter: {name} (available: {list})"),
+    )
+}
+
 pub fn dependency_cycle(cycle: &str) -> String {
     pick(
         format!("dépendance circulaire : {cycle}"),

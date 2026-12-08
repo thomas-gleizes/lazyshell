@@ -4,6 +4,7 @@ mod client;
 mod config;
 mod daemon;
 mod envfile;
+mod filter;
 mod i18n;
 mod launcher;
 mod paths;
@@ -77,8 +78,12 @@ enum Cli {
     Restart(TargetArgs),
     #[command(about = help::logs())]
     Logs {
-        #[arg(help = help::session_name(), value_name = help::name_value())]
-        name: String,
+        #[arg(
+            help = help::session_name(),
+            value_name = help::name_value(),
+            required_unless_present = "list_filters"
+        )]
+        name: Option<String>,
         #[arg(help = help::config_path(), value_name = help::path_value())]
         path: Option<PathBuf>,
         #[arg(short, long, help = help::logs_follow())]
@@ -87,6 +92,10 @@ enum Cli {
         lines: Option<usize>,
         #[arg(long, help = help::logs_raw())]
         raw: bool,
+        #[arg(short = 'F', long = "filter", value_name = help::filter_value(), help = help::logs_filter())]
+        filters: Vec<String>,
+        #[arg(long, conflicts_with_all = ["filters", "follow", "lines", "raw"], help = help::logs_list_filters())]
+        list_filters: bool,
     },
     #[command(about = help::env())]
     Env {
@@ -219,7 +228,22 @@ fn run() -> Result<()> {
             follow,
             lines,
             raw,
-        } => logs(&name, path, follow, lines, raw),
+            filters,
+            list_filters,
+        } => {
+            if list_filters {
+                list_filters_of(name.as_deref(), path)
+            } else {
+                logs(
+                    &name.unwrap_or_default(),
+                    path,
+                    follow,
+                    lines,
+                    raw,
+                    &filters,
+                )
+            }
+        }
         Cli::Help { command } => print_help(command.as_deref()),
         Cli::Env { name, path } => {
             let mut out = std::io::stdout().lock();
@@ -324,53 +348,108 @@ fn down(path: Option<PathBuf>) -> Result<()> {
     Ok(())
 }
 
+/// Affiche les filtres du `lazyshell.yml` (ceux d'une session si elle est donnée).
+fn list_filters_of(session: Option<&str>, path: Option<PathBuf>) -> Result<()> {
+    let file = config::Config::resolve_file(&path.unwrap_or_else(|| ".".into()))?;
+    let config = config::Config::parse(&file)?;
+    let filters: Vec<_> = match session {
+        Some(name) => config.filters_for(name),
+        None => config.filters.iter().collect(),
+    };
+    let mut out = std::io::stdout().lock();
+    for filter in filters {
+        if writeln!(out, "{}\t{}", filter.name, filter.describe()).is_err() {
+            break;
+        }
+    }
+    Ok(())
+}
+
 /// Écrit la sortie d'une session sur stdout : l'historique (ou ses `lines` dernières lignes),
-/// puis, avec `follow`, la suite en direct jusqu'à la fin de l'exécution.
+/// puis, avec `follow`, la suite en direct jusqu'à la fin de l'exécution. Les `filters`
+/// (noms du `lazyshell.yml`) ne laissent passer que les lignes qu'ils gardent, avant `lines`.
 fn logs(
     name: &str,
     path: Option<PathBuf>,
     follow: bool,
     lines: Option<usize>,
     raw: bool,
+    filters: &[String],
 ) -> Result<()> {
     let file = config::Config::resolve_file(&path.unwrap_or_else(|| ".".into()))?;
+    let mut line_filter = match filters {
+        [] => None,
+        _ => {
+            let config = config::Config::parse(&file)?;
+            let mut chosen = Vec::new();
+            for wanted in filters {
+                match config.filters.iter().find(|f| &f.name == wanted) {
+                    Some(filter) => chosen.push(filter.clone()),
+                    None => {
+                        let names: Vec<String> =
+                            config.filters.iter().map(|f| f.name.clone()).collect();
+                        bail!(i18n::unknown_filter(wanted, &names));
+                    }
+                }
+            }
+            Some(filter::LineFilter::new(chosen))
+        }
+    };
     let stream = Client::subscribe(&paths::socket_for(&file)?, name)?;
     let mut stripper = plain::Stripper::new();
     let mut out = std::io::stdout().lock();
     let mut first = true;
     // Le premier événement est l'historique ; les suivants sont le direct.
     loop {
-        let data = match stream.recv() {
-            Some(StreamEvent::Data(data)) => data,
+        let event = stream.recv();
+        let mut text = match event {
+            Some(StreamEvent::Data(data)) => {
+                let text = if raw { data } else { stripper.feed(&data) };
+                match &mut line_filter {
+                    Some(filter) => filter.feed(&text),
+                    None => text,
+                }
+            }
             Some(StreamEvent::Skipped(bytes)) => {
                 // Sur stderr, pour que stdout ne contienne que la sortie de la session. Une
-                // séquence ANSI peut avoir été coupée : le filtre repart de zéro.
+                // séquence ANSI ou une ligne a pu être coupée : les filtres repartent de zéro.
                 stripper = plain::Stripper::new();
+                if let Some(filter) = &mut line_filter {
+                    filter.reset();
+                }
                 let notice = i18n::output_skipped(&format_bytes(bytes));
                 let _ = writeln!(std::io::stderr(), "\n[lazyshell] {notice}");
                 continue;
             }
-            Some(StreamEvent::End) | None => break,
+            Some(StreamEvent::End) | None => {
+                // Fin du flux : la ligne incomplète retenue par le filtre est jugée à son tour.
+                let rest = line_filter.as_mut().map(|f| f.finish()).unwrap_or_default();
+                return write_out(&mut out, &rest);
+            }
         };
-        let text = if raw { data } else { stripper.feed(&data) };
+        // Sans -f on s'arrête après l'historique : sa dernière ligne, même incomplète, compte.
+        if !follow && let Some(filter) = &mut line_filter {
+            text.extend(filter.finish());
+        }
         let text = match (first, lines) {
             (true, Some(n)) => plain::last_lines(&text, n),
             _ => &text,
         };
-        let written = out.write_all(text).and_then(|()| out.flush());
-        match written {
-            Ok(()) => {}
-            // `lazyshell logs … | head` : le lecteur est parti, ce n'est pas une erreur.
-            Err(err) if err.kind() == ErrorKind::BrokenPipe => return Ok(()),
-            Err(err) => return Err(err.into()),
-        }
+        write_out(&mut out, text)?;
         first = false;
-        // Sans -f, on s'arrête après l'historique.
         if !follow {
             break;
         }
     }
     Ok(())
+}
+
+/// Écrit sur stdout. `lazyshell logs … | head` : le lecteur est parti, ce n'est pas une erreur.
+fn write_out(out: &mut impl Write, text: &[u8]) -> Result<()> {
+    match out.write_all(text).and_then(|()| out.flush()) {
+        Err(err) if err.kind() != ErrorKind::BrokenPipe => Err(err.into()),
+        _ => Ok(()),
+    }
 }
 
 /// Daemon à ouvrir dans la TUI : (fichier de config, socket). Le daemon n'est lancé que si
