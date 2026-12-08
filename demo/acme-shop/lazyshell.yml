@@ -1,6 +1,9 @@
 # Fictional project used to record the GIFs of the README and the docs (see demo/record.sh).
 shell: /bin/sh
 env_file: .env.demo
+filters:
+  - name: errors
+    include: 'ERROR|WARN'
 sessions:
   - name: install
     group: setup
