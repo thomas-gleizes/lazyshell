@@ -150,6 +150,37 @@ followed by a <code>[lazyshell]</code> line. A manual start empties the output. 
 <code>never</code>, which cancels it; new settings apply from the next exit. Adding <code>restart</code> does not
 restart a session that already failed, and a reload leaves a session that gave up alone.</li>
 </ul>
+<h2 id="output-filters">Output filters</h2>
+<p>Named line filters, declared once in <code>lazyshell.yml</code> and picked when reading the output:</p>
+<pre><code>filters:
+  - name: errors
+    include: 'ERROR|WARN|panic'
+  - name: quiet
+    exclude: 'GET /health'
+sessions:
+  - name: api
+    command: npm run dev
+    filters: [errors, quiet]   # optional: the filters offered for this session</code></pre>
+<table>
+<tr><th>Key</th><th>Description</th></tr>
+<tr><td><code>name</code></td><td>Required, unique.</td></tr>
+<tr><td><code>include</code></td><td>Regular expression: only the lines that match are kept.</td></tr>
+<tr><td><code>exclude</code></td><td>Regular expression: the lines that match are dropped (wins over <code>include</code>).</td></tr>
+<tr><td><code>filters</code> (session)</td><td>Names offered for this session in the TUI and by <code>logs --list-filters &lt;name&gt;</code>. Empty: all of them.</td></tr>
+</table>
+<ul>
+<li>A filter needs <code>include</code>, <code>exclude</code> or both. Patterns are <a href="https://docs.rs/regex/latest/regex/#syntax">Rust regular expressions</a>, case-insensitive; a plain word is a valid pattern. An invalid pattern, a duplicate name or an unknown name in a session's <code>filters</code> is an error (a reload is refused).</li>
+<li>Matching ignores ANSI colours, but a kept line is shown as it was written (colours kept).</li>
+<li>Several filters combine with AND: a line must pass all of them.</li>
+<li>Filters only change what you read: the process and the history kept by the daemon are untouched.</li>
+<li>A line is judged once complete, so an unfinished last line (a prompt) shows up after its line break. Full-screen programs make little sense with a filter.</li>
+</ul>
+<pre><code>lazyshell logs api -F errors             # only the lines of the `errors` filter
+lazyshell logs api -F errors -F quiet    # all filters must pass
+lazyshell logs api -F errors -n 20 -f    # last 20 matching lines, then follow
+lazyshell logs --list-filters            # name and patterns of each filter</code></pre>
+<p>In the TUI, <code>F</code> opens the list of filters (those of the selected session). The active filter shows in the
+title of the output, stays on while you switch session, and is re-read on <code>L</code>.</p>
 <h2>User settings</h2>
 <p>Stored in <code>$XDG_CONFIG_HOME/lazyshell/config.yaml</code> (default <code>~/.config/lazyshell/config.yaml</code>):</p>
 <pre><code>language: en   # en (default) or fr

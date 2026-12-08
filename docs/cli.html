@@ -29,7 +29,7 @@ the current directory.</p>
 <tr><td><code>lazyshell ps [path] [options]</code></td><td>Tree of the running sessions under <strong>every</strong> daemon (or only the project at <code>path</code>): PID, CPU, memory, listening ports and command (<a href="#ps-options">options</a>).</td></tr>
 <tr><td><code>lazyshell start|stop|restart &lt;name&gt; [-g]</code></td><td>Act on a session, or a group with <code>-g</code>.</td></tr>
 <tr><td><code>lazyshell kill [-a]</code></td><td>Stop every running session of the project (<code>-a</code>: of all projects).</td></tr>
-<tr><td><code>lazyshell logs &lt;name&gt; [-f] [-n N] [--raw]</code></td><td>Print the output as plain text; <code>-f</code> follows, <code>-n</code> limits to the last N lines, <code>--raw</code> keeps ANSI sequences.</td></tr>
+<tr><td><code>lazyshell logs &lt;name&gt; [-f] [-n N] [--raw] [-F FILTER]...</code></td><td>Print the output as plain text; <code>-f</code> follows, <code>-n</code> limits to the last N lines, <code>--raw</code> keeps ANSI sequences, <code>-F</code> keeps only the lines passing a <a href="configuration.html#output-filters">filter</a> (repeatable, applied before <code>-n</code>). <code>lazyshell logs --list-filters [name]</code> lists the filters.</td></tr>
 <tr><td><code>lazyshell env &lt;name&gt;</code></td><td>Print the environment injected into a session (<code>KEY=value</code>).</td></tr>
 <tr><td><code>lazyshell reload</code></td><td>Re-read the config and apply it to the running daemon.</td></tr>
 <tr><td><code>lazyshell up</code></td><td>Start the daemon in the background, without the TUI (runs until <code>down</code>).</td></tr>
@@ -61,6 +61,7 @@ lazyshell start api           # start one session
 lazyshell restart backend -g  # restart a whole group
 lazyshell logs api -n 100     # last 100 lines
 lazyshell logs api -f         # follow, like tail -f
+lazyshell logs api -F errors  # only the lines of the `errors` filter
 lazyshell env api             # what the session receives
 lazyshell down                # stop everything</code></pre>
 <p><code>logs</code> and <code>env</code> give scripts and AI agents a way to read a session without a terminal.

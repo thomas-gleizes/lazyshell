@@ -181,6 +181,45 @@ Durations are written `30`, `30s` or `2m`. An unknown key in the block is an err
   `never`, which cancels it; new settings apply from the next exit. Adding `restart` does not
   restart a session that already failed, and a reload leaves a session that gave up alone.
 
+### Output filters
+
+Named line filters, declared once in `lazyshell.yml` and picked when reading the output:
+
+```yaml
+filters:
+  - name: errors
+    include: 'ERROR|WARN|panic'
+  - name: quiet
+    exclude: 'GET /health'
+sessions:
+  - name: api
+    command: npm run dev
+    filters: [errors, quiet]   # optional: the filters offered for this session
+```
+
+| Key | Description |
+|---|---|
+| `name` | Required, unique. |
+| `include` | Regular expression: only the lines that match are kept. |
+| `exclude` | Regular expression: the lines that match are dropped (wins over `include`). |
+| `filters` (session) | Names offered for this session in the TUI and by `logs --list-filters <name>`. Empty: all of them. |
+
+- A filter needs `include`, `exclude` or both. Patterns are [Rust regular expressions](https://docs.rs/regex/latest/regex/#syntax), case-insensitive; a plain word is a valid pattern. An invalid pattern, a duplicate name or an unknown name in a session's `filters` is an error (a reload is refused).
+- Matching ignores ANSI colours, but a kept line is shown as it was written (colours kept).
+- Several filters combine with AND: a line must pass all of them.
+- Filters only change what you read: the process and the history kept by the daemon are untouched.
+- A line is judged once complete, so an unfinished last line (a prompt) shows up after its line break. Full-screen programs make little sense with a filter.
+
+```sh
+lazyshell logs api -F errors             # only the lines of the `errors` filter
+lazyshell logs api -F errors -F quiet    # all filters must pass
+lazyshell logs api -F errors -n 20 -f    # last 20 matching lines, then follow
+lazyshell logs --list-filters            # name and patterns of each filter
+```
+
+In the TUI, `F` opens the list of filters (those of the selected session). The active filter shows in the
+title of the output, stays on while you switch session, and is re-read on `L`.
+
 ### User settings
 
 `$XDG_CONFIG_HOME/lazyshell/config.yaml` (default `~/.config/lazyshell/config.yaml`):
@@ -239,6 +278,7 @@ Inspect the environment and resource usage of a session, switch between projects
 | `←` / `→` | Scroll horizontally (wrap off) |
 | `f` | Fullscreen output (`Esc` to leave) |
 | `/`, `n` / `N` | Search the output, older / newer match (`Esc` clears) |
+| `F` | Choose an output filter from `lazyshell.yml` (`filters:`) |
 | mouse drag | Select text in the output panel and copy it to the clipboard |
 | `L` | Reload the config (running sessions are left unchanged) |
 | `q` | Quit the TUI, sessions keep running |
@@ -260,7 +300,7 @@ the current directory.
 | `lazyshell ps [path] [options]` | Tree of the running sessions under **every** daemon (or only the project at `path`): PID, CPU, memory, listening ports and command ([options](#ps-options)). |
 | `lazyshell start\|stop\|restart <name> [-g]` | Act on a session, or a group with `-g`. |
 | `lazyshell kill [-a]` | Stop every running session of the project (`-a`: of all projects). |
-| `lazyshell logs <name> [-f] [-n N] [--raw]` | Print the output as plain text; `-f` follows, `-n` limits to the last N lines, `--raw` keeps ANSI sequences. |
+| `lazyshell logs <name> [-f] [-n N] [--raw] [-F FILTER]...` | Print the output as plain text; `-f` follows, `-n` limits to the last N lines, `--raw` keeps ANSI sequences, `-F` keeps only the lines passing a [filter](#output-filters) (repeatable, applied before `-n`). `lazyshell logs --list-filters [name]` lists the filters. |
 | `lazyshell env <name>` | Print the environment injected into a session (`KEY=value`). |
 | `lazyshell reload` | Re-read the config and apply it to the running daemon. |
 | `lazyshell up` | Start the daemon in the background, without the TUI (runs until `down`). |
