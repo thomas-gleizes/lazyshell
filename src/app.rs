@@ -17,7 +17,9 @@ use tui_term::vt100;
 use tui_term::widget::{Cell as _, PseudoTerminal};
 
 use crate::client::{Client, Stream, StreamEvent};
+use crate::config::Config;
 use crate::daemon::{Command, SessionInfo, State, Target};
+use crate::filter::{Filter, LineFilter};
 use crate::{i18n, paths, search};
 
 /// Hauteur du panneau de la commande (cadre compris).
@@ -53,6 +55,14 @@ struct View {
     opened_at: Instant,
     /// Des morceaux de sortie manquent : la vue est à recharger.
     lagged: bool,
+    /// Filtre de lignes appliqué avant l'écran émulé (le filtre actif de l'App à l'ouverture).
+    lines: Option<LineFilter>,
+}
+
+/// Sélecteur du filtre de sortie (`F`) : l'entrée 0 retire le filtre, les suivantes sont `filters`.
+struct FilterPicker {
+    filters: Vec<Filter>,
+    selected: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -150,6 +160,9 @@ struct App {
     hscroll: usize,
     /// Saisie de recherche en cours (`/`).
     input: Option<String>,
+    /// Filtre de lignes actif, commun à toutes les sessions affichées.
+    filter: Option<Filter>,
+    picker: Option<FilterPicker>,
     show_help: bool,
     message: Option<String>,
     quit: bool,
@@ -212,6 +225,8 @@ pub fn run(config_file: &Path, socket: &Path, scrollback_lines: usize) -> Result
         wrap: true,
         hscroll: 0,
         input: None,
+        filter: None,
+        picker: None,
         show_help: false,
         message: None,
         quit: false,
@@ -462,8 +477,14 @@ impl App {
         }
         for _ in 0..EVENTS_PER_TICK {
             match view.stream.try_recv() {
-                Some(StreamEvent::Data(data)) => view.parser.process(&data),
+                Some(StreamEvent::Data(data)) => match &mut view.lines {
+                    Some(lines) => view.parser.process(&lines.feed(&data)),
+                    None => view.parser.process(&data),
+                },
                 Some(StreamEvent::Skipped(_)) => {
+                    if let Some(lines) = &mut view.lines {
+                        lines.reset();
+                    }
                     // CAN interrompt une séquence d'échappement coupée par le manque.
                     view.parser.process(b"\x18\x1b[0m\r\n");
                     view.lagged = true;
@@ -655,6 +676,7 @@ impl App {
                     found_at: None,
                     opened_at: Instant::now(),
                     lagged: false,
+                    lines: self.filter.clone().map(|f| LineFilter::new(vec![f])),
                 });
             }
             Err(err) => self.message = Some(i18n::labeled(session, &err)),
@@ -665,6 +687,10 @@ impl App {
         self.message = None;
         if self.show_help {
             self.show_help = false;
+            return;
+        }
+        if self.picker.is_some() {
+            self.on_picker_key(key);
             return;
         }
         if self.input.is_some() {
@@ -684,9 +710,13 @@ impl App {
                 self.shutdown_requested = true;
             }
             KeyCode::Char('L') => match self.control.reload() {
-                Ok(report) => self.message = Some(i18n::config_reloaded(&report.summary())),
+                Ok(report) => {
+                    self.message = Some(i18n::config_reloaded(&report.summary()));
+                    self.refresh_filter();
+                }
                 Err(err) => self.message = Some(i18n::reload_refused(&err)),
             },
+            KeyCode::Char('F') => self.open_picker(),
             KeyCode::Tab => self.set_tab(self.tab.next()),
             KeyCode::BackTab => self.set_tab(self.tab.previous()),
             KeyCode::Char('/') => self.input = Some(String::new()),
@@ -731,6 +761,76 @@ impl App {
             KeyCode::Char('G') => self.scroll_by(isize::MIN / 2),
             _ => {}
         }
+    }
+
+    /// Ouvre le sélecteur avec les filtres de la session affichée, relus dans le fichier.
+    fn open_picker(&mut self) {
+        let config = match Config::parse(&self.config_file) {
+            Ok(config) => config,
+            Err(err) => return self.message = Some(format!("{err:#}")),
+        };
+        let filters: Vec<Filter> = config
+            .filters_for(&self.current().name)
+            .into_iter()
+            .cloned()
+            .collect();
+        if filters.is_empty() {
+            self.message = Some(i18n::no_filter_defined().into());
+            return;
+        }
+        // L'entrée 0 retire le filtre ; le filtre actif est présélectionné.
+        let selected = self
+            .filter
+            .as_ref()
+            .and_then(|active| filters.iter().position(|f| f.name == active.name))
+            .map_or(0, |index| index + 1);
+        self.picker = Some(FilterPicker { filters, selected });
+    }
+
+    fn on_picker_key(&mut self, key: KeyEvent) {
+        let Some(picker) = &mut self.picker else {
+            return;
+        };
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => self.picker = None,
+            KeyCode::Char('j') | KeyCode::Down => {
+                picker.selected = (picker.selected + 1).min(picker.filters.len())
+            }
+            KeyCode::Char('k') | KeyCode::Up => picker.selected = picker.selected.saturating_sub(1),
+            KeyCode::Enter => {
+                let chosen = picker
+                    .selected
+                    .checked_sub(1)
+                    .map(|i| picker.filters[i].clone());
+                self.picker = None;
+                self.message = Some(match &chosen {
+                    Some(filter) => i18n::filter_applied(&filter.name),
+                    None => i18n::filter_cleared().into(),
+                });
+                self.set_filter(chosen);
+            }
+            _ => {}
+        }
+    }
+
+    /// Change de filtre. La vue est rouverte : le rejeu de l'historique repasse dans le filtre.
+    fn set_filter(&mut self, filter: Option<Filter>) {
+        self.filter = filter;
+        self.view = None;
+    }
+
+    /// Après un rechargement : le filtre actif est relu dans le fichier (ses motifs ont pu changer).
+    fn refresh_filter(&mut self) {
+        let Some(active) = self.filter.take() else {
+            return;
+        };
+        let fresh = Config::parse(&self.config_file)
+            .ok()
+            .and_then(|config| config.filters.into_iter().find(|f| f.name == active.name));
+        if fresh.is_none() {
+            self.message = Some(i18n::filter_gone(&active.name));
+        }
+        self.set_filter(fresh);
     }
 
     fn on_search_key(&mut self, key: KeyEvent) {
@@ -858,6 +958,9 @@ impl App {
 
         if self.show_help {
             self.draw_help(frame);
+        }
+        if self.picker.is_some() {
+            self.draw_picker(frame);
         }
     }
 
@@ -989,6 +1092,12 @@ impl App {
             spans.push(Span::styled(label, style));
             x += width;
         }
+        if let (Tab::Output, Some(filter)) = (self.tab, &self.filter) {
+            spans.push(Span::styled(
+                format!(" · {} ", i18n::filter_tag(&filter.name)),
+                Style::new().fg(Color::Yellow),
+            ));
+        }
         if self.tab == Tab::Output && !self.wrap {
             spans.push(Span::raw(format!(" · {} ", i18n::nowrap_tag())));
         }
@@ -1113,6 +1222,32 @@ impl App {
             )],
         };
         frame.render_widget(Paragraph::new(lines).block(block), area);
+    }
+
+    fn draw_picker(&self, frame: &mut Frame) {
+        let Some(picker) = &self.picker else { return };
+        let mut items = vec![ListItem::new(i18n::filter_none_entry())];
+        items.extend(picker.filters.iter().map(|f| {
+            ListItem::new(Line::from(vec![
+                Span::raw(format!("{}  ", f.name)),
+                Span::styled(f.describe(), Style::new().fg(Color::DarkGray)),
+            ]))
+        }));
+        let height = (items.len() as u16 + 4).min(frame.area().height);
+        let area = frame
+            .area()
+            .centered(Constraint::Percentage(60), Constraint::Length(height));
+        let block = Block::new()
+            .borders(Borders::ALL)
+            .title(i18n::filter_picker_title())
+            .title_bottom(i18n::filter_picker_hint());
+        let list = List::new(items)
+            .block(block)
+            .highlight_style(Style::new().add_modifier(Modifier::REVERSED))
+            .highlight_symbol("▶ ");
+        let mut state = ListState::default().with_selected(Some(picker.selected));
+        frame.render_widget(ratatui::widgets::Clear, area);
+        frame.render_stateful_widget(list, area, &mut state);
     }
 
     fn draw_help(&self, frame: &mut Frame) {

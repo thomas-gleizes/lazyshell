@@ -334,9 +334,53 @@ pub fn search_prompt(input: &str) -> String {
 
 pub fn footer_hints() -> &'static str {
     pick_static(
-        "1/2 panneau  j/k naviguer  s lancer  x arrêter  r relancer  / chercher  w wrap  f plein écran  L recharger  ? aide  q quitter",
-        "1/2 panel  j/k navigate  s start  x stop  r restart  / search  w wrap  f fullscreen  L reload  ? help  q quit",
+        "1/2 panneau  j/k naviguer  s lancer  x arrêter  r relancer  / chercher  F filtre  w wrap  f plein écran  L recharger  ? aide  q quitter",
+        "1/2 panel  j/k navigate  s start  x stop  r restart  / search  F filter  w wrap  f fullscreen  L reload  ? help  q quit",
     )
+}
+
+pub fn filter_picker_title() -> &'static str {
+    pick_static(" Filtre de la sortie ", " Output filter ")
+}
+
+pub fn filter_picker_hint() -> &'static str {
+    pick_static(
+        "j/k choisir  Entrée valider  Échap annuler",
+        "j/k choose  Enter apply  Esc cancel",
+    )
+}
+
+pub fn filter_none_entry() -> &'static str {
+    pick_static("(aucun : toute la sortie)", "(none: all the output)")
+}
+
+pub fn no_filter_defined() -> &'static str {
+    pick_static(
+        "Aucun filtre défini : ajoute `filters:` dans le lazyshell.yml",
+        "No filter defined: add `filters:` to lazyshell.yml",
+    )
+}
+
+pub fn filter_applied(name: &str) -> String {
+    pick(
+        format!("Filtre « {name} » actif (F pour changer)"),
+        format!("Filter \"{name}\" on (F to change)"),
+    )
+}
+
+pub fn filter_cleared() -> &'static str {
+    pick_static("Filtre retiré", "Filter off")
+}
+
+pub fn filter_gone(name: &str) -> String {
+    pick(
+        format!("Filtre « {name} » absent de la config rechargée : retiré"),
+        format!("Filter \"{name}\" is not in the reloaded config: removed"),
+    )
+}
+
+pub fn filter_tag(name: &str) -> String {
+    pick(format!("filtre : {name}"), format!("filter: {name}"))
 }
 
 pub fn sessions_title() -> &'static str {
@@ -443,6 +487,7 @@ f          plein écran on/off (Échap : quitter)
 ←/→        défiler horizontalement (wrap off)
 /          chercher dans la sortie (Entrée : occurrence la plus récente)
 n / N      occurrence plus ancienne / plus récente   Échap : effacer
+F          filtrer la sortie (filtres du lazyshell.yml)
 L          recharger la config (sessions en cours inchangées)
 ~          (dans la liste) config modifiée : relancer pour l'appliquer
 ↻N         (dans la liste) N relances automatiques d'affilée
@@ -468,6 +513,7 @@ f          fullscreen on/off (Esc: leave)
 ←/→        scroll horizontally (wrap off)
 /          search the output (Enter: most recent match)
 n / N      older / newer match   Esc: clear
+F          filter the output (filters from lazyshell.yml)
 L          reload the config (running sessions unchanged)
 ~          (in the list) config changed: restart to apply it
 ↻N         (in the list) N automatic restarts in a row
