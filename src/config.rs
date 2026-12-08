@@ -9,6 +9,8 @@ use crate::filter::Filter;
 use crate::i18n;
 
 const DEFAULT_FILES: [&str; 2] = ["lazyshell.yml", "lazyshell.yaml"];
+/// Longueur maximale (en caractères) d'un `short_title`.
+pub const SHORT_TITLE_MAX: usize = 12;
 const DEFAULT_READY_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_RESTART_DELAY: Duration = Duration::from_secs(1);
 const DEFAULT_RESTART_MAX_DELAY: Duration = Duration::from_secs(60);
@@ -255,6 +257,12 @@ impl<'de> Deserialize<'de> for RestartConfig {
 #[derive(Debug, Deserialize)]
 pub struct SessionConfig {
     pub name: String,
+    /// Nom affiché par la TUI à la place de `name` (qui reste l'identifiant).
+    pub title: Option<String>,
+    /// Version courte de `title`, affichée dans la liste quand `title` ne tient pas.
+    pub short_title: Option<String>,
+    /// Raccourci de `name`, accepté par la CLI (`start`, `stop`, `restart`, `logs`, `env`).
+    pub alias: Option<String>,
     pub group: Option<String>,
     pub cwd: Option<String>,
     pub command: String,
@@ -344,13 +352,25 @@ impl Config {
         let wanted = self
             .sessions
             .iter()
-            .find(|s| s.name == session)
+            .find(|s| s.name == self.resolve_name(session))
             .map(|s| s.filters.as_slice())
             .unwrap_or_default();
         self.filters
             .iter()
             .filter(|f| wanted.is_empty() || wanted.contains(&f.name))
             .collect()
+    }
+
+    /// Nom de la session désignée par `input` : un `name`, ou un `alias` (le `name` prime).
+    /// Une entrée inconnue est rendue telle quelle : le daemon refusera.
+    pub fn resolve_name<'a>(&'a self, input: &'a str) -> &'a str {
+        if self.sessions.iter().any(|s| s.name == input) {
+            return input;
+        }
+        self.sessions
+            .iter()
+            .find(|s| s.alias.as_deref() == Some(input))
+            .map_or(input, |s| s.name.as_str())
     }
 
     /// Fusionne dans `env` de chaque session : fichiers racine < fichiers de la session < `env` en ligne.
@@ -381,6 +401,7 @@ impl Config {
                 bail!(i18n::duplicate_session(&session.name));
             }
         }
+        self.validate_labels()?;
         let mut filter_names = HashSet::new();
         for filter in &self.filters {
             if !filter_names.insert(&filter.name) {
@@ -407,6 +428,40 @@ impl Config {
             }
         }
         self.check_cycles()
+    }
+
+    /// `title`, `short_title` et `alias` : non vides, sans caractère de contrôle ; l'alias
+    /// sans espace et distinct de tout `name` et de tout autre alias ; `short_title` court.
+    fn validate_labels(&self) -> Result<()> {
+        let names: HashSet<&str> = self.sessions.iter().map(|s| s.name.as_str()).collect();
+        let mut aliases = HashSet::new();
+        for session in &self.sessions {
+            let fields = [
+                ("title", &session.title),
+                ("short_title", &session.short_title),
+                ("alias", &session.alias),
+            ];
+            for (field, value) in fields {
+                let Some(value) = value else { continue };
+                if value.trim().is_empty() || value.chars().any(char::is_control) {
+                    bail!(i18n::invalid_label(&session.name, field));
+                }
+            }
+            if let Some(short) = &session.short_title
+                && short.chars().count() > SHORT_TITLE_MAX
+            {
+                bail!(i18n::short_title_too_long(&session.name, SHORT_TITLE_MAX));
+            }
+            if let Some(alias) = &session.alias {
+                if alias.chars().any(char::is_whitespace) {
+                    bail!(i18n::invalid_label(&session.name, "alias"));
+                }
+                if names.contains(alias.as_str()) || !aliases.insert(alias.as_str()) {
+                    bail!(i18n::alias_conflict(&session.name, alias));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Refuse les dépendances circulaires, en citant la boucle trouvée.
@@ -488,6 +543,37 @@ sessions:
         };
         assert_eq!(names("api"), ["errors"]);
         assert_eq!(names("web"), ["errors", "quiet"]);
+    }
+
+    #[test]
+    fn labels_are_read_and_alias_resolves_to_name() {
+        let config = parse(
+            "sessions:
+  - {name: api-gateway, title: API Gateway, short_title: Gateway, alias: gw, command: x}
+  - {name: web, command: x}",
+        )
+        .unwrap();
+        let api = &config.sessions[0];
+        assert_eq!(api.title.as_deref(), Some("API Gateway"));
+        assert_eq!(api.short_title.as_deref(), Some("Gateway"));
+        assert_eq!(config.resolve_name("gw"), "api-gateway");
+        assert_eq!(config.resolve_name("api-gateway"), "api-gateway");
+        assert_eq!(config.resolve_name("inconnu"), "inconnu");
+    }
+
+    #[test]
+    fn invalid_labels_are_refused() {
+        let with = |fields: &str| {
+            error(&format!(
+                "sessions:\n  - {{name: a, command: x{fields}}}\n  - {{name: b, command: x, alias: bb}}"
+            ))
+        };
+        assert!(with(", alias: ''").contains("alias"));
+        assert!(with(", alias: 'a b'").contains("alias"));
+        assert!(with(", alias: b").contains("b"));
+        assert!(with(", alias: bb").contains("bb"));
+        assert!(with(", title: ' '").contains("title"));
+        assert!(with(", short_title: 'trop long pour la liste'").contains("short_title"));
     }
 
     #[test]

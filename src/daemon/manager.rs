@@ -51,6 +51,10 @@ pub enum State {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionInfo {
     pub name: String,
+    /// Nom affiché par la TUI ; `None` : `name`.
+    pub title: Option<String>,
+    /// Version courte du titre, pour une liste trop étroite.
+    pub short_title: Option<String>,
     pub group: String,
     pub state: State,
     pub uptime: Duration,
@@ -70,6 +74,13 @@ pub struct SessionInfo {
     pub restarts: u32,
     /// `max_restarts` atteint : nombre de relances faites avant d'abandonner.
     pub gave_up: Option<u32>,
+}
+
+impl SessionInfo {
+    /// Le titre s'il existe, sinon le nom.
+    pub fn title_or_name(&self) -> &str {
+        self.title.as_deref().unwrap_or(&self.name)
+    }
 }
 
 /// Bilan d'un rechargement de la config.
@@ -232,6 +243,8 @@ impl Manager {
                 };
                 SessionInfo {
                     name: session.name.clone(),
+                    title: session.title.clone(),
+                    short_title: session.short_title.clone(),
                     group: session.group.clone(),
                     state,
                     uptime: session

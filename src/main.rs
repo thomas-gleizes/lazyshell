@@ -157,8 +157,18 @@ impl TargetArgs {
         if self.group {
             Target::Group(self.name.clone())
         } else {
-            Target::Session(self.name.clone())
+            Target::Session(resolve_alias(&self.name, self.path.as_deref()))
         }
+    }
+}
+
+/// Remplace un alias de session par son `name`. Sans config lisible, ou pour un nom
+/// inconnu, l'entrée reste telle quelle : le daemon donnera l'erreur.
+fn resolve_alias(input: &str, path: Option<&std::path::Path>) -> String {
+    let file = config::Config::resolve_file(path.unwrap_or(std::path::Path::new(".")));
+    match file.and_then(|file| config::Config::parse(&file)) {
+        Ok(config) => config.resolve_name(input).to_string(),
+        Err(_) => input.to_string(),
     }
 }
 
@@ -247,6 +257,7 @@ fn run() -> Result<()> {
         Cli::Help { command } => print_help(command.as_deref()),
         Cli::Env { name, path } => {
             let mut out = std::io::stdout().lock();
+            let name = resolve_alias(&name, path.as_deref());
             for (key, value) in connect(path)?.env(&name)? {
                 if writeln!(out, "{key}={value}").is_err() {
                     break;
@@ -377,6 +388,9 @@ fn logs(
     filters: &[String],
 ) -> Result<()> {
     let file = config::Config::resolve_file(&path.unwrap_or_else(|| ".".into()))?;
+    let name = &config::Config::parse(&file)
+        .map(|config| config.resolve_name(name).to_string())
+        .unwrap_or_else(|_| name.to_string());
     let mut line_filter = match filters {
         [] => None,
         _ => {

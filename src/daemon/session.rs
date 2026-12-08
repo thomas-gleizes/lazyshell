@@ -155,6 +155,8 @@ impl Spec {
 
 pub struct Session {
     pub name: String,
+    pub title: Option<String>,
+    pub short_title: Option<String>,
     pub group: String,
     pub kind: Kind,
     pub depends_on: Vec<String>,
@@ -189,6 +191,8 @@ impl Session {
     pub fn new(config: &SessionConfig, base: &std::path::Path, shell: &str) -> Self {
         Session {
             name: config.name.clone(),
+            title: config.title.clone(),
+            short_title: config.short_title.clone(),
             group: group_of(config),
             kind: config.kind,
             depends_on: config.depends_on.clone(),
@@ -215,6 +219,8 @@ impl Session {
     pub fn update(&mut self, config: &SessionConfig, base: &std::path::Path, shell: &str) -> bool {
         self.set_restart(&config.restart);
         self.group = group_of(config);
+        self.title = config.title.clone();
+        self.short_title = config.short_title.clone();
         let rewired = self.kind != config.kind || self.depends_on != config.depends_on;
         self.kind = config.kind;
         self.depends_on = config.depends_on.clone();

@@ -150,6 +150,35 @@ pub fn duplicate_session(name: &str) -> String {
     )
 }
 
+pub fn invalid_label(session: &str, field: &str) -> String {
+    pick(
+        format!(
+            "session {session} : `{field}` invalide (vide, avec un caractère de contrôle, ou alias avec espace)"
+        ),
+        format!(
+            "session {session}: invalid `{field}` (empty, control character, or alias with whitespace)"
+        ),
+    )
+}
+
+pub fn short_title_too_long(session: &str, max: usize) -> String {
+    pick(
+        format!("session {session} : `short_title` dépasse {max} caractères"),
+        format!("session {session}: `short_title` is longer than {max} characters"),
+    )
+}
+
+pub fn alias_conflict(session: &str, alias: &str) -> String {
+    pick(
+        format!(
+            "session {session} : l'alias `{alias}` est déjà pris (par un nom de session ou un autre alias)"
+        ),
+        format!(
+            "session {session}: alias `{alias}` is already taken (by a session name or another alias)"
+        ),
+    )
+}
+
 pub fn ready_on_task(name: &str) -> String {
     pick(
         format!("{name} : `ready` ne s'applique qu'à un service, pas à une session `type: task`"),

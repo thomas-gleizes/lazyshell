@@ -1055,9 +1055,11 @@ impl App {
                 selected_row = items.len();
             }
             let (symbol, color, label) = status_display(session);
+            // Colonnes de la liste hors cadre, symbole et état (séparés par deux espaces).
+            let room = (area.width as usize).saturating_sub(2 + 2 + 2 + label.chars().count());
             items.push(ListItem::new(Line::from(vec![
                 Span::styled(format!("{symbol} "), Style::new().fg(color)),
-                Span::raw(session.name.clone()),
+                Span::raw(list_label(session, room)),
                 Span::styled(format!("  {label}"), Style::new().fg(Color::DarkGray)),
             ])));
         }
@@ -1075,8 +1077,8 @@ impl App {
     }
 
     fn draw_output(&mut self, frame: &mut Frame, area: Rect) {
-        let name = self.current().name.clone();
-        let mut spans = vec![Span::raw(format!(" {name} "))];
+        let title = self.current().title_or_name().to_string();
+        let mut spans = vec![Span::raw(format!(" {title} "))];
         // Le titre démarre une colonne après le coin du cadre.
         let mut x = area.x + 1 + spans[0].width() as u16;
         self.tab_areas.clear();
@@ -1303,6 +1305,25 @@ fn daemon_label(config: &Path, depth: usize) -> String {
     }
 }
 
+/// Libellé d'une session dans la liste, sur `room` colonnes au plus : le titre (sinon le
+/// nom) s'il tient, sinon le `short_title`, sinon le tout tronqué avec « … ».
+fn list_label(session: &SessionInfo, room: usize) -> String {
+    let full = session.title_or_name();
+    if full.chars().count() <= room {
+        return full.to_string();
+    }
+    let short = session.short_title.as_deref().unwrap_or(full);
+    if short.chars().count() <= room {
+        return short.to_string();
+    }
+    let keep = room.saturating_sub(1);
+    let mut cut: String = short.chars().take(keep).collect();
+    if room > 0 {
+        cut.push('…');
+    }
+    cut
+}
+
 /// Symbole, couleur et texte d'une session dans la liste.
 fn status_display(session: &SessionInfo) -> (&'static str, Color, String) {
     let (symbol, color, mut label) = match session.state {
@@ -1438,7 +1459,39 @@ fn base64(data: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::base64;
+    use super::{base64, list_label};
+    use crate::daemon::{SessionInfo, State};
+    use std::time::Duration;
+
+    fn info(name: &str, title: Option<&str>, short: Option<&str>) -> SessionInfo {
+        SessionInfo {
+            name: name.into(),
+            title: title.map(Into::into),
+            short_title: short.map(Into::into),
+            group: String::new(),
+            state: State::NotStarted,
+            uptime: Duration::ZERO,
+            run_id: None,
+            outdated: false,
+            pid: None,
+            usage: None,
+            command: String::new(),
+            wait: None,
+            restarts: 0,
+            gave_up: None,
+        }
+    }
+
+    #[test]
+    fn list_label_falls_back_from_title_to_short_title_to_truncation() {
+        let s = info("api", Some("API Gateway"), Some("Gateway"));
+        assert_eq!(list_label(&s, 20), "API Gateway");
+        assert_eq!(list_label(&s, 8), "Gateway");
+        assert_eq!(list_label(&s, 5), "Gate…");
+        assert_eq!(list_label(&info("api", None, None), 20), "api");
+        assert_eq!(list_label(&info("longname", None, None), 4), "lon…");
+        assert_eq!(list_label(&info("longname", None, Some("lg")), 4), "lg");
+    }
 
     #[test]
     fn base64_matches_rfc4648() {

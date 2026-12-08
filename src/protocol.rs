@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::daemon::{Command, ReloadReport, SessionInfo};
 use crate::i18n;
 
-pub const VERSION: u32 = 12;
+pub const VERSION: u32 = 13;
 /// Début de toute connexion, avant le moindre message : sert à reconnaître un client
 /// lazyshell et à comparer les versions, quel que soit le codage des messages.
 const MAGIC: &[u8; 4] = b"LZSH";
