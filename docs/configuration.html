@@ -29,6 +29,9 @@
 <tr><td><code>sessions</code></td><td>root</td><td>Required, at least one session. Names must be unique.</td></tr>
 <tr><td><code>name</code></td><td>session</td><td>Session name.</td></tr>
 <tr><td><code>command</code></td><td>session</td><td>Command to run.</td></tr>
+<tr><td><code>title</code></td><td>session</td><td>Name shown by the TUI instead of <code>name</code> (which stays the identifier).</td></tr>
+<tr><td><code>short_title</code></td><td>session</td><td>Short form of <code>title</code> (max 12 characters), used in the session list when the title does not fit; otherwise the label is cut with <code>…</code>.</td></tr>
+<tr><td><code>alias</code></td><td>session</td><td>Short handle for <code>name</code>, accepted by the CLI (<code>start</code>, <code>stop</code>, <code>restart</code>, <code>logs</code>, <code>env</code>). Unique, no whitespace, never equal to a <code>name</code>.</td></tr>
 <tr><td><code>group</code></td><td>session</td><td>Group the session belongs to, to start/stop/restart several at once.</td></tr>
 <tr><td><code>cwd</code></td><td>session</td><td>Working directory, relative to the folder of the config file.</td></tr>
 <tr><td><code>env</code></td><td>session</td><td>Inline variables.</td></tr>

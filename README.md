@@ -80,6 +80,9 @@ daemon running it just prints a message and exits.
 | `sessions` | root | Required, at least one session. Names must be unique. |
 | `name` | session | Session name. |
 | `command` | session | Command to run. |
+| `title` | session | Name shown by the TUI instead of `name` (which stays the identifier). |
+| `short_title` | session | Short form of `title` (max 12 characters), used in the session list when the title does not fit; otherwise the label is cut with `…`. |
+| `alias` | session | Short handle for `name`, accepted by the CLI (`start`, `stop`, `restart`, `logs`, `env`). Unique, no whitespace, never equal to a `name`. |
 | `group` | session | Group the session belongs to, to start/stop/restart several at once. |
 | `cwd` | session | Working directory, relative to the folder of the config file. |
 | `env` | session | Inline variables. |
