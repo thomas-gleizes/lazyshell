@@ -33,6 +33,7 @@ the current directory.</p>
 <tr><td><code>lazyshell env &lt;name&gt;</code></td><td>Print the environment injected into a session (<code>KEY=value</code>).</td></tr>
 <tr><td><code>lazyshell reload</code></td><td>Re-read the config and apply it to the running daemon.</td></tr>
 <tr><td><code>lazyshell up</code></td><td>Start the daemon in the background, without the TUI (runs until <code>down</code>).</td></tr>
+<tr><td><code>lazyshell api</code></td><td>Bridge stdin/stdout to the daemon's <a href="https://github.com/thomas-gleizes/lazyshell/blob/main/docs/api.md">JSON API</a> (for IDE plugins and scripts, e.g. from Windows through <code>wsl.exe</code>).</td></tr>
 <tr><td><code>lazyshell down</code></td><td>Stop all sessions, then the daemon.</td></tr>
 <tr><td><code>lazyshell shutdown</code></td><td>Stop <strong>every</strong> daemon of every project, with their sessions (<code>kill -a</code> stops the sessions but leaves the daemons running).</td></tr>
 <tr><td><code>lazyshell update [--version TAG] [-f] [--check]</code></td><td>Update to the latest release (runs the install script of that release). Fails if the target version is not newer than the installed one, if the release has no archive for this system, or if a daemon is running. <code>-f</code>, <code>--force</code> overrides the version checks and stops <strong>every</strong> daemon, then restarts them with their running sessions; it is refused from inside a lazyshell session. <code>--check</code> only tells whether a newer version exists.</td></tr>
