@@ -12,12 +12,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 
 use super::feed::{self, Item, RecvError};
-use super::{Manager, ReloadReport, Subscription, limits};
+use super::{Command, Manager, ReloadReport, Subscription, limits};
+use crate::api;
 use crate::config::Config;
 use crate::i18n;
 use crate::paths;
 use crate::protocol::{
-    Request, Response, VERSION, read_handshake, read_message, write_handshake, write_message,
+    Hello, Request, Response, VERSION, read_hello, read_message, write_handshake, write_message,
 };
 use crate::settings::{OutputSettings, Settings};
 
@@ -193,8 +194,8 @@ fn serve(
 ) -> Result<()> {
     stream.set_nonblocking(false)?;
     // Une connexion ouverte puis fermée sans rien dire (test de présence) n'est pas une erreur.
-    let client_version = match read_handshake(&mut stream) {
-        Ok(version) => version,
+    let hello = match read_hello(&mut stream) {
+        Ok(hello) => hello,
         Err(err)
             if err
                 .downcast_ref::<std::io::Error>()
@@ -203,6 +204,13 @@ fn serve(
             return Ok(());
         }
         Err(err) => return Err(err),
+    };
+    let client_version = match hello {
+        Hello::Json => {
+            api::write_hello(&mut stream)?;
+            return serve_json(stream, manager, config_file);
+        }
+        Hello::Binary(version) => version,
     };
     write_handshake(&mut stream)?;
     if client_version != VERSION {
@@ -250,6 +258,143 @@ fn serve(
         write_message(&mut stream, &response)?;
     }
     Ok(())
+}
+
+/// Sert un client de l'API JSON (`src/api.rs`) : une requête par ligne, une réponse par ligne.
+/// Une requête invalide reçoit une erreur et la connexion reste ouverte.
+fn serve_json(mut stream: UnixStream, manager: &Mutex<Manager>, config_file: &Path) -> Result<()> {
+    use api::{Request as Req, Response as Res};
+    use std::io::{BufRead, BufReader, Read};
+
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let read = (&mut reader).take(api::MAX_LINE).read_line(&mut line)?;
+        if read == 0 {
+            return Ok(());
+        }
+        if !line.ends_with('\n') && read as u64 >= api::MAX_LINE {
+            let message = "request line too long".to_string();
+            api::write_response(&mut stream, None, &Res::Error { message })?;
+            return Ok(());
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        let envelope = match api::parse(&line) {
+            Ok(envelope) => envelope,
+            Err(message) => {
+                api::write_response(&mut stream, None, &Res::Error { message })?;
+                continue;
+            }
+        };
+        let id = envelope.id;
+        let run = |command: fn(super::Target) -> Command, session, group| match api::target(
+            session, group,
+        ) {
+            Ok(target) => match manager.lock().unwrap().command(command(target)) {
+                Ok(()) => Res::Ok,
+                Err(err) => Res::Error {
+                    message: err.to_string(),
+                },
+            },
+            Err(message) => Res::Error { message },
+        };
+        let response = match envelope.request {
+            Req::List => Res::Sessions {
+                sessions: manager
+                    .lock()
+                    .unwrap()
+                    .infos()
+                    .iter()
+                    .map(Into::into)
+                    .collect(),
+            },
+            Req::Start { session, group } => run(Command::Start, session, group),
+            Req::Stop { session, group } => run(Command::Stop, session, group),
+            Req::Restart { session, group } => run(Command::Restart, session, group),
+            Req::Resize {
+                session,
+                rows,
+                cols,
+            } => match manager.lock().unwrap().resize(&session, rows, cols) {
+                Ok(()) => Res::Ok,
+                Err(err) => Res::Error {
+                    message: err.to_string(),
+                },
+            },
+            Req::Env { session } => match manager.lock().unwrap().env(&session) {
+                Ok(vars) => Res::Env {
+                    vars: vars
+                        .into_iter()
+                        .map(|(name, value)| api::EnvVar { name, value })
+                        .collect(),
+                },
+                Err(err) => Res::Error {
+                    message: err.to_string(),
+                },
+            },
+            Req::Reload => match reload(manager, config_file) {
+                Ok(report) => Res::Reloaded {
+                    added: report.added,
+                    removed: report.removed,
+                    changed: report.changed,
+                    restart: report.restart,
+                    limits: report.limits,
+                },
+                Err(err) => Res::Error {
+                    message: i18n::chain(&err),
+                },
+            },
+            Req::Subscribe { session } => {
+                let subscription = manager.lock().unwrap().subscribe(&session);
+                match subscription {
+                    Ok(subscription) => {
+                        return push_json_stream(stream, id.as_ref(), subscription);
+                    }
+                    Err(err) => Res::Error {
+                        message: err.to_string(),
+                    },
+                }
+            }
+        };
+        api::write_response(&mut stream, id.as_ref(), &response)?;
+    }
+}
+
+/// Comme `push_stream`, en JSON : l'historique, la sortie en direct, puis `end`.
+fn push_json_stream(
+    mut stream: UnixStream,
+    id: Option<&serde_json::Value>,
+    subscription: Subscription,
+) -> Result<()> {
+    use api::Response as Res;
+    api::write_response(
+        &mut stream,
+        id,
+        &Res::Subscribed {
+            run_id: subscription.run_id,
+        },
+    )?;
+    let replay = Res::Output {
+        data: api::base64(&subscription.replay),
+    };
+    api::write_response(&mut stream, id, &replay)?;
+    loop {
+        let response = match subscription.live.recv_timeout(Duration::from_secs(1)) {
+            Ok(Item::Data(chunk)) => Res::Output {
+                data: api::base64(&chunk),
+            },
+            Ok(Item::Skipped(bytes)) => Res::Skipped { bytes },
+            Err(RecvError::Timeout) => Res::Ping,
+            Err(RecvError::Closed) => {
+                api::write_response(&mut stream, id, &Res::End)?;
+                return Ok(());
+            }
+        };
+        api::write_response(&mut stream, id, &response)?;
+    }
 }
 
 /// Relit la config du projet et les réglages globaux ; si l'un des deux est refusé,

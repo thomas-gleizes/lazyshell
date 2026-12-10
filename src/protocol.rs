@@ -11,6 +11,7 @@ use anyhow::{Result, bail};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::api;
 use crate::daemon::{Command, ReloadReport, SessionInfo};
 use crate::i18n;
 
@@ -84,6 +85,24 @@ pub fn read_handshake(reader: &mut impl Read) -> Result<u32> {
         bail!(i18n::invalid_handshake());
     }
     Ok(u32::from_be_bytes(header[4..].try_into().unwrap()))
+}
+
+/// Ce que dit un client dès sa connexion : le protocole binaire ou l'API JSON.
+pub enum Hello {
+    Binary(u32),
+    Json,
+}
+
+/// Côté daemon : reconnaît les deux sortes de clients à leur signature.
+pub fn read_hello(reader: &mut impl Read) -> Result<Hello> {
+    let mut header = [0u8; 8];
+    reader.read_exact(&mut header)?;
+    let version = u32::from_be_bytes(header[4..].try_into().unwrap());
+    match &header[..4] {
+        magic if magic == MAGIC => Ok(Hello::Binary(version)),
+        magic if magic == api::MAGIC => Ok(Hello::Json),
+        _ => bail!(i18n::invalid_handshake()),
+    }
 }
 
 pub fn write_message(writer: &mut impl Write, message: &impl Serialize) -> Result<()> {

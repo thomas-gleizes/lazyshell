@@ -91,3 +91,16 @@ pub fn log_for(config_file: &Path) -> Result<PathBuf> {
         .with_context(|| i18n::dir_create_failed(&dir))?;
     Ok(dir.join(format!("{}.log", project_id(config_file))))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Le plugin JetBrains recalcule ce nom de socket (`extensions/jetbrains`,
+    /// `LocatorTest`) : changer le hash casserait la découverte du daemon côté IDE.
+    #[test]
+    fn project_id_is_stable_for_external_clients() {
+        let id = project_id(Path::new("/home/thomas/workspace/flex/lazyshell.yml"));
+        assert_eq!(id, "9de142e9644fd09d");
+    }
+}

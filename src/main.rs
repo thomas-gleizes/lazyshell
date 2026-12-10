@@ -1,3 +1,4 @@
+mod api;
 mod app;
 mod cli_text;
 mod client;
@@ -114,6 +115,11 @@ enum Cli {
         #[arg(help = help::config_path(), value_name = help::path_value())]
         path: Option<PathBuf>,
     },
+    #[command(about = help::api())]
+    Api {
+        #[arg(help = help::config_path(), value_name = help::path_value())]
+        path: Option<PathBuf>,
+    },
     #[command(about = help::down())]
     Down {
         #[arg(help = help::config_path(), value_name = help::path_value())]
@@ -219,6 +225,10 @@ fn run() -> Result<()> {
             Ok(())
         }
         Cli::Up { path } => up(path),
+        Cli::Api { path } => {
+            let file = config::Config::resolve_file(&path.unwrap_or_else(|| ".".into()))?;
+            api::relay(&paths::socket_for(&file)?)
+        }
         Cli::Down { path } => down(path),
         Cli::Shutdown => shutdown::run(),
         Cli::Update {

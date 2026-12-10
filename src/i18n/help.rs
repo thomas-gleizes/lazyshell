@@ -269,6 +269,13 @@ pub fn up() -> &'static str {
     )
 }
 
+pub fn api() -> &'static str {
+    pick_static(
+        "Relie stdin/stdout à l'API JSON du daemon (pour un IDE ou un script, ex. depuis Windows via wsl.exe)",
+        "Bridge stdin/stdout to the daemon's JSON API (for an IDE or a script, e.g. from Windows through wsl.exe)",
+    )
+}
+
 pub fn down() -> &'static str {
     pick_static(
         "Arrête toutes les sessions puis le daemon",
