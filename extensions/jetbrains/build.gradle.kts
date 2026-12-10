@@ -17,9 +17,15 @@ dependencies {
     intellijPlatform {
         // Plugin compatible with every JetBrains IDE (only depends on the platform module).
         create("IC", "2024.3")
+        // Autocomplete and validation of lazyshell.yml: JSON Schema on top of the YAML editor.
+        bundledPlugins("org.jetbrains.plugins.yaml", "com.intellij.modules.json")
         pluginVerifier()
+        testFramework(org.jetbrains.intellij.platform.gradle.TestFrameworkType.Platform)
     }
     testImplementation(kotlin("test"))
+    // Platform tests (BasePlatformTestCase) are JUnit 3/4 style.
+    testImplementation("junit:junit:4.13.2")
+    testRuntimeOnly("org.junit.vintage:junit-vintage-engine:5.10.2")
 }
 
 kotlin { jvmToolchain(21) }
@@ -38,6 +44,11 @@ intellijPlatform {
 }
 
 tasks.test { useJUnitPlatform() }
+
+// The JSON Schema of lazyshell.yml lives at the root of the repository (it also serves other editors).
+tasks.processResources {
+    from("../../schema") { into("schema") }
+}
 
 // The plugin has no settings page: skip the headless IDE launch that indexes them (it needs a display).
 tasks.buildSearchableOptions { enabled = false }

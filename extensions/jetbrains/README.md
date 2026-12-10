@@ -16,6 +16,24 @@ cd extensions/jetbrains
 ./gradlew buildPlugin   # build/distributions/*.zip, install with "Install Plugin from Disk"
 ```
 
+## Editing `lazyshell.yml`
+
+Opening a file named `lazyshell.yml` or `lazyshell.yaml` turns on:
+
+- **Completion and documentation** from the JSON Schema in [`schema/`](../../schema) (bundled in the plugin): keys,
+  `type`, `restart` policies, durations; a warning on unknown keys or wrong types.
+- **Checks `lazyshell` runs on load**, shown while typing: duplicate session or filter names, unknown names in
+  `depends_on` or `filters`, dependency cycles (with the loop), alias equal to a name or repeated, `ready` /
+  `restart: always` / `reset_after` on a task. A group missing from `groups:` is only a hint.
+- **Colours** for session and filter names (declaration and references), under the keys `LAZYSHELL_SESSION` and
+  `LAZYSHELL_FILTER`.
+- **References**: Ctrl+click a name in `depends_on` or `filters` to reach its declaration; completion offers the
+  existing names (not the session's own).
+- **Shell highlighting** inside `command:` (session and `ready`), when the IDE has the Shell Script plugin. Not
+  available in IntelliJ IDEA Community, so it is only tested through another language there.
+
+Not done: renaming a session does not update the names that refer to it.
+
 ## How it finds things
 
 - Config: `lazyshell.yml` / `lazyshell.yaml` in the project folder, then its parents up to the

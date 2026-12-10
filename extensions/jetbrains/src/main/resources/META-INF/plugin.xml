@@ -9,8 +9,17 @@
     ]]></description>
 
     <depends>com.intellij.modules.platform</depends>
+    <depends>com.intellij.modules.json</depends>
+    <depends>org.jetbrains.plugins.yaml</depends>
+
+    <extensions defaultExtensionNs="JavaScript">
+        <JsonSchema.ProviderFactory implementation="dev.lazyshell.ide.edit.LazyshellSchemaProviderFactory"/>
+    </extensions>
 
     <extensions defaultExtensionNs="com.intellij">
+        <annotator language="yaml" implementationClass="dev.lazyshell.ide.edit.LazyshellAnnotator"/>
+        <psi.referenceContributor language="yaml" implementation="dev.lazyshell.ide.edit.LazyshellReferenceContributor"/>
+        <multiHostInjector implementation="dev.lazyshell.ide.edit.LazyshellInjector"/>
         <toolWindow id="Lazyshell"
                     anchor="bottom"
                     secondary="false"

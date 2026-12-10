@@ -97,6 +97,22 @@ Environment precedence, lowest to highest: root `env_file` < session `env_file` 
 `.env` syntax: `KEY=value`, optional `export` prefix, `#` comments, double-quoted values (escapes
 `\n \t \" \\`) or single-quoted values (literal). No interpolation.
 
+### Editor support
+
+[`schema/lazyshell.schema.json`](schema/lazyshell.schema.json) is a JSON Schema of `lazyshell.yml`: completion of keys and
+values, documentation on hover and a warning on unknown keys. VS Code (with the YAML extension) and other editors that
+read `# yaml-language-server` comments can use it:
+
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/thomas-gleizes/lazyshell/main/schema/lazyshell.schema.json
+sessions: …
+```
+
+The [JetBrains plugin](extensions/jetbrains) applies it automatically, and adds checks that a schema cannot express
+(duplicate names, unknown `depends_on` or filter names, dependency cycles, rules about tasks), colours for session and
+filter names, Ctrl+click and completion on those names, and shell highlighting inside `command:` when the Shell Script
+plugin is installed. A test keeps the schema in step with the structs of `src/config.rs`.
+
 ### Dependencies
 
 ```yaml
