@@ -1,7 +1,8 @@
 name: Release
 
 # Publie une release GitHub avec les binaires de lazyshell, téléchargeables
-# directement (`releases/latest/download/lazyshell_<os>_<arch>.tar.gz`).
+# directement (`releases/latest/download/lazyshell_<os>_<arch>.tar.gz`), et le
+# plugin JetBrains (`lazyshell-jetbrains-<version>.zip`, à installer depuis le disque).
 #
 # Trois chemins d'entrée :
 #
@@ -183,10 +184,54 @@ jobs:
           path: dist/${{ env.ARCHIVE }}.tar.gz
           if-no-files-found: error
 
-  publish:
-    needs: [tag, build]
+  plugin:
+    # Plugin JetBrains : même version que le binaire, même condition de déclenchement.
+    needs: [tag]
     if: >-
-      always() && needs.build.result == 'success' &&
+      always() &&
+      (github.event_name != 'workflow_run' ||
+       (needs.tag.result == 'success' && needs.tag.outputs.tag != ''))
+    name: plugin_jetbrains
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.tag.outputs.tag || github.ref }}
+
+      - name: Version
+        id: version
+        env:
+          TAG: ${{ needs.tag.outputs.tag || (github.ref_type == 'tag' && github.ref_name || '') }}
+        run: |
+          if [ -n "$TAG" ]; then
+            version="${TAG#v}"
+          else
+            version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)-dev.$(git rev-parse --short HEAD)"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Tests et construction du zip
+        working-directory: extensions/jetbrains
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: sh ./gradlew test buildPlugin -PpluginVersion="$VERSION" --console=plain
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lazyshell-jetbrains
+          path: extensions/jetbrains/build/distributions/lazyshell-jetbrains-*.zip
+          if-no-files-found: error
+
+  publish:
+    needs: [tag, build, plugin]
+    if: >-
+      always() && needs.build.result == 'success' && needs.plugin.result == 'success' &&
       (needs.tag.outputs.tag != '' || github.ref_type == 'tag')
     runs-on: ubuntu-latest
     # `id-token` : cosign signe sans clé, avec l'identité OIDC du workflow. Une
@@ -201,13 +246,13 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
-          pattern: lazyshell_*
+          pattern: lazyshell*
           merge-multiple: true
 
       - name: Sommes de contrôle
         working-directory: dist
         run: |
-          sha256sum lazyshell_*.tar.gz > checksums.txt
+          sha256sum lazyshell_*.tar.gz lazyshell-jetbrains-*.zip > checksums.txt
           cat checksums.txt
 
       # On signe `checksums.txt` (qui couvre toutes les archives), pas chaque
@@ -225,7 +270,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          files=(dist/lazyshell_*.tar.gz dist/checksums.txt dist/checksums.txt.sigstore.json)
+          files=(dist/lazyshell_*.tar.gz dist/lazyshell-jetbrains-*.zip dist/checksums.txt dist/checksums.txt.sigstore.json)
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${files[@]}" --clobber
           else

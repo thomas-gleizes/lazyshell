@@ -5,7 +5,8 @@ plugins {
 }
 
 group = "dev.lazyshell"
-version = "0.1.0"
+// Overridden by the release workflow (-PpluginVersion=<tag without v>).
+version = providers.gradleProperty("pluginVersion").getOrElse("0.1.0")
 
 repositories {
     mavenCentral()
