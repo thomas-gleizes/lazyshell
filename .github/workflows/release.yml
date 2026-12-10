@@ -93,17 +93,24 @@ jobs:
        (needs.tag.result == 'success' && needs.tag.outputs.tag != ''))
     name: ${{ matrix.os }}_${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
+    # Une cible `optional` (macOS, runners souvent saturés) peut échouer ou
+    # expirer sans bloquer la release : `continue-on-error` fait compter le job
+    # comme réussi, et `publish` publie alors sans son archive. Le timeout évite
+    # qu'un job bloqué ne retienne la release jusqu'aux 6 h par défaut.
+    continue-on-error: ${{ matrix.optional == true }}
+    timeout-minutes: ${{ matrix.optional && 25 || 45 }}
     strategy:
-      fail-fast: true
+      # Un échec optionnel ne doit pas annuler les cibles obligatoires.
+      fail-fast: false
       matrix:
         include:
           # Linux : binaires statiques (musl), pour tourner sur n'importe
           # quelle distribution sans dépendre de la version de la glibc.
           - { os: linux, arch: amd64, runner: ubuntu-latest, target: x86_64-unknown-linux-musl }
           - { os: linux, arch: arm64, runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
-          - { os: darwin, arch: arm64, runner: macos-latest, target: aarch64-apple-darwin }
+          - { os: darwin, arch: arm64, runner: macos-latest, target: aarch64-apple-darwin, optional: true }
           # Compilé de manière croisée sur un Mac arm64 : ne peut pas y être lancé.
-          - { os: darwin, arch: amd64, runner: macos-latest, target: x86_64-apple-darwin, cross: true }
+          - { os: darwin, arch: amd64, runner: macos-latest, target: x86_64-apple-darwin, cross: true, optional: true }
     env:
       TARGET: ${{ matrix.target }}
       ARCHIVE: lazyshell_${{ matrix.os }}_${{ matrix.arch }}
