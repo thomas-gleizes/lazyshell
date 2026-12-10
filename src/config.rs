@@ -755,3 +755,187 @@ sessions:
         );
     }
 }
+
+/// Le schéma JSON de `lazyshell.yml` (`schema/lazyshell.schema.json`) nourrit l'autocomplétion
+/// des IDE : ces tests l'empêchent de dériver des structures ci-dessus.
+#[cfg(test)]
+mod schema_tests {
+    use super::*;
+    use serde_json::Value;
+    use std::cell::RefCell;
+    use std::collections::BTreeSet;
+
+    const SCHEMA: &str = include_str!("../schema/lazyshell.schema.json");
+
+    #[derive(Debug)]
+    struct Stop;
+    impl std::fmt::Display for Stop {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("stop")
+        }
+    }
+    impl std::error::Error for Stop {}
+    impl de::Error for Stop {
+        fn custom<T: std::fmt::Display>(_: T) -> Self {
+            Stop
+        }
+    }
+
+    /// Désérialiseur qui ne fait que relever la liste des champs qu'un `#[derive(Deserialize)]`
+    /// annonce à `deserialize_struct`, sous leur nom dans le YAML (`rename` compris).
+    struct Probe<'a>(&'a RefCell<Vec<&'static str>>);
+
+    impl<'de> Deserializer<'de> for Probe<'_> {
+        type Error = Stop;
+        fn deserialize_any<V: de::Visitor<'de>>(self, _: V) -> Result<V::Value, Stop> {
+            Err(Stop)
+        }
+        fn deserialize_struct<V: de::Visitor<'de>>(
+            self,
+            _: &'static str,
+            fields: &'static [&'static str],
+            _: V,
+        ) -> Result<V::Value, Stop> {
+            self.0.borrow_mut().extend_from_slice(fields);
+            Err(Stop)
+        }
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes
+            byte_buf option unit unit_struct newtype_struct seq tuple tuple_struct map
+            enum identifier ignored_any
+        }
+    }
+
+    fn fields_of<T: for<'de> Deserialize<'de>>() -> BTreeSet<String> {
+        let fields = RefCell::new(Vec::new());
+        let _ = T::deserialize(Probe(&fields));
+        fields.into_inner().into_iter().map(String::from).collect()
+    }
+
+    fn parse(yaml: &str) -> Result<Config> {
+        let config: Config = serde_yaml::from_str(yaml)?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    fn schema() -> Value {
+        serde_json::from_str(SCHEMA).expect("le schéma est du JSON valide")
+    }
+
+    fn keys(properties: &Value) -> BTreeSet<String> {
+        properties.as_object().unwrap().keys().cloned().collect()
+    }
+
+    #[test]
+    fn schema_properties_match_the_structs() {
+        let schema = schema();
+        let session = &schema["definitions"]["session"]["properties"];
+        let checks = [
+            ("racine", fields_of::<Config>(), keys(&schema["properties"])),
+            ("session", fields_of::<SessionConfig>(), keys(session)),
+            (
+                "ready",
+                fields_of::<ReadyConfig>(),
+                keys(&session["ready"]["properties"]),
+            ),
+            (
+                "restart",
+                fields_of::<RestartBlock>(),
+                keys(&session["restart"]["oneOf"][1]["properties"]),
+            ),
+            (
+                "groups",
+                fields_of::<GroupConfig>(),
+                keys(&schema["properties"]["groups"]["items"]["properties"]),
+            ),
+            (
+                "filters",
+                fields_of::<crate::filter::RawFilter>(),
+                keys(&schema["properties"]["filters"]["items"]["properties"]),
+            ),
+        ];
+        for (name, from_code, from_schema) in checks {
+            assert!(!from_code.is_empty(), "{name} : aucun champ relevé");
+            assert_eq!(from_code, from_schema, "{name} : schéma et code divergent");
+        }
+    }
+
+    fn strings(value: &Value) -> Vec<&str> {
+        value
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn schema_enums_are_the_values_the_config_accepts() {
+        let schema = schema();
+        let defs = &schema["definitions"];
+        let session = &defs["session"]["properties"];
+        for kind in strings(&session["type"]["enum"]) {
+            parse(&format!(
+                "sessions:\n  - {{name: a, command: x, type: {kind}}}"
+            ))
+            .unwrap();
+        }
+        for policy in strings(&defs["restart_policy"]["enum"]) {
+            let kind = if policy == "always" {
+                "service"
+            } else {
+                "task"
+            };
+            parse(&format!(
+                "sessions:\n  - {{name: a, command: x, type: {kind}, restart: {policy}}}"
+            ))
+            .unwrap();
+        }
+        for backoff in strings(&session["restart"]["oneOf"][1]["properties"]["backoff"]["enum"]) {
+            parse(&format!(
+                "sessions:\n  - {{name: a, command: x, restart: {{policy: always, backoff: {backoff}}}}}"
+            ))
+            .unwrap();
+        }
+        // Et rien d'autre : une valeur hors schéma est refusée par le code aussi.
+        assert!(parse("sessions:\n  - {name: a, command: x, type: daemon}").is_err());
+        assert!(parse("sessions:\n  - {name: a, command: x, restart: sometimes}").is_err());
+    }
+
+    #[test]
+    fn schema_example_with_every_key_is_accepted() {
+        let config = parse(
+            r#"
+shell: /bin/sh
+env_file: [.env, .env.local]
+groups:
+  - name: back
+filters:
+  - name: errors
+    include: ERROR
+  - name: quiet
+    exclude: health
+sessions:
+  - name: install
+    type: task
+    command: pnpm install
+  - name: api
+    title: API
+    short_title: API
+    alias: a
+    group: back
+    cwd: ./api
+    command: pnpm dev
+    env_file: .env.api
+    env: {PORT: "8080", DEBUG: true, RETRIES: 3}
+    autostart: true
+    depends_on: [install]
+    ready: {command: curl -f localhost:8080, timeout: 30s}
+    restart: {policy: on-failure, max_restarts: 3, delay: 2s, max_delay: 1m, backoff: exponential, reset_after: 20}
+    filters: [errors, quiet]
+"#,
+        )
+        .unwrap();
+        assert_eq!(config.sessions.len(), 2);
+    }
+}

@@ -23,7 +23,7 @@ pub struct Filter {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawFilter {
+pub(crate) struct RawFilter {
     name: String,
     include: Option<String>,
     exclude: Option<String>,

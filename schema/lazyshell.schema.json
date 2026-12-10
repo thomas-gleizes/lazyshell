@@ -1,0 +1,194 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/thomas-gleizes/lazyshell/main/schema/lazyshell.schema.json",
+  "title": "lazyshell.yml",
+  "description": "Project file of lazyshell: named sessions (long-running processes) run by a background daemon.",
+  "type": "object",
+  "required": ["sessions"],
+  "additionalProperties": false,
+  "properties": {
+    "shell": {
+      "type": "string",
+      "description": "Shell used to run commands. Default: $SHELL, else /bin/sh.",
+      "examples": ["/bin/sh", "/bin/bash", "/bin/zsh"]
+    },
+    "env_file": { "$ref": "#/definitions/env_file" },
+    "groups": {
+      "type": "array",
+      "description": "Session groups, in display order. A group used only by a session is created implicitly.",
+      "items": {
+        "type": "object",
+        "required": ["name"],
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string", "description": "Group name." }
+        }
+      }
+    },
+    "filters": {
+      "type": "array",
+      "description": "Named line filters, picked with `logs -F <name>` or the F key of the TUI. A filter needs `include`, `exclude` or both.",
+      "items": {
+        "type": "object",
+        "required": ["name"],
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string", "description": "Filter name. Required, unique." },
+          "include": {
+            "type": "string",
+            "description": "Regular expression (Rust syntax, case-insensitive): only the lines that match are kept."
+          },
+          "exclude": {
+            "type": "string",
+            "description": "Regular expression (Rust syntax, case-insensitive): the lines that match are dropped. Wins over `include`."
+          }
+        },
+        "anyOf": [{ "required": ["include"] }, { "required": ["exclude"] }]
+      }
+    },
+    "sessions": {
+      "type": "array",
+      "description": "Sessions run by the daemon. At least one; names must be unique.",
+      "minItems": 1,
+      "items": { "$ref": "#/definitions/session" }
+    }
+  },
+  "definitions": {
+    "env_file": {
+      "description": "A path or a list of paths to `.env` files, relative to this file. Later files override earlier ones; a missing file is ignored.",
+      "oneOf": [
+        { "type": "string" },
+        { "type": "array", "items": { "type": "string" } }
+      ]
+    },
+    "duration": {
+      "description": "Seconds (`30`), seconds with a suffix (`30s`) or minutes (`2m`). Strictly positive.",
+      "oneOf": [
+        { "type": "integer", "minimum": 1 },
+        { "type": "string", "pattern": "^[0-9]+[sm]?$" }
+      ],
+      "examples": ["30s", "2m", 10]
+    },
+    "session": {
+      "type": "object",
+      "required": ["name", "command"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Session name: the identifier, unique in the file."
+        },
+        "title": {
+          "type": "string",
+          "description": "Name shown by the TUI instead of `name` (which stays the identifier)."
+        },
+        "short_title": {
+          "type": "string",
+          "maxLength": 12,
+          "description": "Short form of `title` (max 12 characters), used in the session list when the title does not fit."
+        },
+        "alias": {
+          "type": "string",
+          "pattern": "^\\S+$",
+          "description": "Short handle for `name`, accepted by the CLI (`start`, `stop`, `restart`, `logs`, `env`). Unique, no whitespace, never equal to a `name`."
+        },
+        "group": {
+          "type": "string",
+          "description": "Group the session belongs to, to start, stop or restart several sessions at once (`-g`)."
+        },
+        "cwd": {
+          "type": "string",
+          "description": "Working directory, relative to the folder of this file."
+        },
+        "command": {
+          "type": "string",
+          "description": "Command to run, interpreted by the shell."
+        },
+        "env_file": { "$ref": "#/definitions/env_file" },
+        "env": {
+          "type": "object",
+          "description": "Inline environment variables. They override every `env_file`.",
+          "additionalProperties": { "type": ["string", "number", "boolean"] }
+        },
+        "autostart": {
+          "type": "boolean",
+          "default": false,
+          "description": "Start the session when the daemon starts."
+        },
+        "type": {
+          "enum": ["service", "task"],
+          "default": "service",
+          "description": "`service`: long-running, dependents wait for its launch (or its `ready` probe). `task`: runs to completion, dependents wait for exit code 0."
+        },
+        "depends_on": {
+          "type": "array",
+          "description": "Sessions to start, and wait for, before this one. An unknown name or a cycle is an error.",
+          "items": { "type": "string" },
+          "uniqueItems": true
+        },
+        "ready": {
+          "type": "object",
+          "description": "Readiness probe of a service (not allowed on a task): `command` is replayed every second until it succeeds.",
+          "required": ["command"],
+          "additionalProperties": false,
+          "properties": {
+            "command": {
+              "type": "string",
+              "description": "Probe command, run with the shell, directory and environment of the session."
+            },
+            "timeout": {
+              "$ref": "#/definitions/duration",
+              "description": "Delay after launch beyond which the service is declared not ready. Default: 60s."
+            }
+          }
+        },
+        "restart": {
+          "description": "Restart the process when it exits: a policy, or a block of settings.",
+          "oneOf": [
+            { "$ref": "#/definitions/restart_policy" },
+            {
+              "type": "object",
+              "required": ["policy"],
+              "additionalProperties": false,
+              "properties": {
+                "policy": { "$ref": "#/definitions/restart_policy" },
+                "max_restarts": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "Automatic restarts in a row before giving up (`3` means at most 4 runs). Default: unlimited."
+                },
+                "delay": {
+                  "$ref": "#/definitions/duration",
+                  "description": "Wait before the first restart. Default: 1s."
+                },
+                "max_delay": {
+                  "$ref": "#/definitions/duration",
+                  "description": "Upper bound of the wait; at least `delay`, not allowed with `backoff: fixed`. Default: 60s, or `delay` if longer."
+                },
+                "backoff": {
+                  "enum": ["exponential", "fixed"],
+                  "default": "exponential",
+                  "description": "`exponential` doubles the wait at each restart; `fixed` always waits `delay`."
+                },
+                "reset_after": {
+                  "$ref": "#/definitions/duration",
+                  "description": "Services only: a run that stayed up that long starts a new series. Default: 10s."
+                }
+              }
+            }
+          ]
+        },
+        "filters": {
+          "type": "array",
+          "description": "Names of the root `filters` offered for this session. Empty: all of them.",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "restart_policy": {
+      "enum": ["never", "on-failure", "always"],
+      "default": "never",
+      "description": "`never`; `on-failure` (exit code other than 0, signal included); `always` (any exit; not for a task)."
+    }
+  }
+}
