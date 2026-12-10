@@ -61,4 +61,16 @@ class ConnectionTest {
         val socket = fakeDaemon(2) { emptyList() }
         assertEquals(2, assertFailsWith<IncompatibleDaemon> { Connection.open(socket) }.daemonVersion)
     }
+
+    @Test
+    fun `a group command names the group, not a session`() {
+        val requests = mutableListOf<String>()
+        val socket = fakeDaemon(1) { line -> requests += line; listOf("""{"type":"ok"}""") }
+        Connection.open(socket).use { conn ->
+            conn.groupCommand("restart", "back")
+            conn.command("stop", "api")
+        }
+        assertTrue("\"group\":\"back\"" in requests[0] && "\"session\"" !in requests[0], requests[0])
+        assertTrue("\"session\":\"api\"" in requests[1], requests[1])
+    }
 }

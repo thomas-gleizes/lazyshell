@@ -19,6 +19,10 @@ object Wsl {
         return Location(match.groupValues[1], "/$rest")
     }
 
+    /** The Windows view of a path inside a distribution: `/home/me/a.kt` → `\\wsl.localhost\Ubuntu\home\me\a.kt`. */
+    fun toWindowsPath(distro: String, linuxPath: String): String =
+        "\\\\wsl.localhost\\$distro" + linuxPath.replace('/', '\\')
+
     /** `/home/me` for any path under it, `/root` likewise; null elsewhere. */
     fun homeOf(linuxPath: String): String? =
         Regex("""^(/home/[^/]+|/root)(/|$)""").find(linuxPath)?.groupValues?.get(1)

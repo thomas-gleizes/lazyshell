@@ -1,12 +1,17 @@
 package dev.lazyshell.ide
 
 import com.intellij.execution.configurations.GeneralCommandLine
+import com.intellij.codeInsight.daemon.DaemonCodeAnalyzer
 import com.intellij.execution.configurations.PathEnvironmentVariableUtil
+import com.intellij.notification.NotificationAction
+import com.intellij.notification.NotificationGroupManager
+import com.intellij.notification.NotificationType
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.wm.ToolWindowManager
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CopyOnWriteArrayList
@@ -27,6 +32,7 @@ sealed interface Status {
 }
 
 private const val WSL_RETRY_MS = 5_000L
+private const val ALERT_COOLDOWN_MS = 30_000L
 
 /**
  * Keeps one control connection to the project's daemon and polls the session list once a
@@ -46,10 +52,22 @@ class LazyshellService(private val project: Project) : Disposable {
     private var connection: Connection? = null
     private var connectedEndpoint: Endpoint? = null
     private var lastFailure = 0L
+    private val lastAlert = HashMap<String, Long>()
+    private val revealListeners = CopyOnWriteArrayList<(String) -> Unit>()
+
+    /** Tests drive the status by hand: no polling while true. */
+    @Volatile
+    internal var paused = false
 
     @Volatile
     var status: Status = Status.NoConfig
         private set
+
+    internal fun setStatusForTests(next: Status) {
+        paused = true
+        executor.submit {}.get(5, TimeUnit.SECONDS) // a poll already under way is over
+        status = next
+    }
 
     init {
         executor.scheduleWithFixedDelay(::refresh, 0, 1, TimeUnit.SECONDS)
@@ -72,6 +90,30 @@ class LazyshellService(private val project: Project) : Disposable {
             }
             refresh()
         }
+    }
+
+    /** The session named [name], as of the last poll. */
+    fun session(name: String): Session? = (status as? Status.Connected)?.sessions?.firstOrNull { it.name == name }
+
+    /** Runs [type] (`start`, `stop`, `restart`) on a session, or on a whole group. */
+    fun command(type: String, session: String? = null, group: String? = null, onError: (String) -> Unit) {
+        run(onError) { connection ->
+            if (group != null) connection.groupCommand(type, group) else connection.command(type, session!!)
+        }
+    }
+
+    /** Opens the tool window on [name]. */
+    fun reveal(name: String) {
+        ApplicationManager.getApplication().invokeLater({
+            ToolWindowManager.getInstance(project).getToolWindow("Lazyshell")?.activate {
+                revealListeners.forEach { it(name) }
+            }
+        }, project.disposed)
+    }
+
+    fun onReveal(parent: Disposable, listener: (String) -> Unit) {
+        revealListeners += listener
+        com.intellij.openapi.util.Disposer.register(parent) { revealListeners -= listener }
     }
 
     fun endpoint(): Endpoint? = (status as? Status.Connected)?.endpoint
@@ -135,6 +177,7 @@ class LazyshellService(private val project: Project) : Disposable {
     }
 
     private fun refresh() {
+        if (paused) return
         val config = configFile()
         // Each attempt through WSL starts a process: do not hammer a daemon that is down.
         val previous = status
@@ -168,9 +211,34 @@ class LazyshellService(private val project: Project) : Disposable {
         }
         if (next !is Status.Connected) lastFailure = System.currentTimeMillis()
         if (next != status) {
+            val previous = status
             status = next
             listeners.forEach { it.statusChanged(next) }
+            afterChange(previous, next)
         }
+    }
+
+    /** Alerts on sessions that went wrong, and a fresh look at the gutter icons of the open files. */
+    private fun afterChange(previous: Status, next: Status) {
+        if (previous !is Status.Connected || next !is Status.Connected) return
+        if (previous.sessions.map { it.name to it.stateKind } != next.sessions.map { it.name to it.stateKind }) {
+            ApplicationManager.getApplication().invokeLater({ DaemonCodeAnalyzer.getInstance(project).restart() }, project.disposed)
+        }
+        val now = System.currentTimeMillis()
+        for (alert in Alerts.between(previous.sessions, next.sessions)) {
+            // A session stuck in a restart loop would notify at every turn.
+            if (now - (lastAlert[alert.session.name] ?: 0L) < ALERT_COOLDOWN_MS) continue
+            lastAlert[alert.session.name] = now
+            notify(alert)
+        }
+    }
+
+    private fun notify(alert: Alert) {
+        val type = if (alert.fatal) NotificationType.ERROR else NotificationType.WARNING
+        NotificationGroupManager.getInstance().getNotificationGroup("Lazyshell")
+            .createNotification(alert.title, alert.message, type)
+            .addAction(NotificationAction.createSimpleExpiring("Show output") { reveal(alert.session.name) })
+            .notify(project)
     }
 
     override fun dispose() {

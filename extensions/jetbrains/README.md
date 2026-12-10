@@ -16,6 +16,18 @@ cd extensions/jetbrains
 ./gradlew buildPlugin   # build/distributions/*.zip, install with "Install Plugin from Disk"
 ```
 
+## In the panel
+
+- Sessions are listed under their group. Toolbar: start / stop / restart the selected session, reload the file,
+  then **start / stop / restart its whole group**. Right click a session or a group title for the same actions.
+- **Clickable output**: `path/File.kt:12:5`, stack-trace frames, compiler errors and Python tracebacks open the file
+  at that line when it belongs to the project (found by absolute path, relative to the config folder or the project,
+  or by file name); URLs open in the browser. Nothing is linked unless the file exists. Paths inside WSL are
+  translated for an IDE running on Windows.
+- **Notifications** when a session exits with a non-zero code, gives up restarting, is blocked, or its `ready` probe
+  times out, with a *Show output* button that selects it. Reported once per change of state, at most every 30 s per
+  session; a stop you asked for and a task that ends with code 0 are not alerts.
+
 ## Editing `lazyshell.yml`
 
 Opening a file named `lazyshell.yml` or `lazyshell.yaml` turns on:
@@ -25,6 +37,8 @@ Opening a file named `lazyshell.yml` or `lazyshell.yaml` turns on:
 - **Checks `lazyshell` runs on load**, shown while typing: duplicate session or filter names, unknown names in
   `depends_on` or `filters`, dependency cycles (with the loop), alias equal to a name or repeated, `ready` /
   `restart: always` / `reset_after` on a task. A group missing from `groups:` is only a hint.
+- **A button in the margin** of each `- name:` line: its icon shows the state (running, failed, waiting…), its menu
+  starts, stops or restarts the session. Shown while the daemon is running.
 - **Colours** for session and filter names (declaration and references), under the keys `LAZYSHELL_SESSION` and
   `LAZYSHELL_FILTER`.
 - **References**: Ctrl+click a name in `depends_on` or `filters` to reach its declaration; completion offers the

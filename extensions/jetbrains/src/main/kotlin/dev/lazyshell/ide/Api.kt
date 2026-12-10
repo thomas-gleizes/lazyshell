@@ -101,6 +101,11 @@ class Connection private constructor(
         call(type, "session" to session)
     }
 
+    /** `start`, `stop` or `restart` on every session of [group]. */
+    fun groupCommand(type: String, group: String) {
+        call(type, "group" to group)
+    }
+
     fun reload() {
         call("reload")
     }
@@ -185,6 +190,10 @@ data class Session(
     val ports: List<Int>,
     val command: String,
     val wait: String?,
+    /** Exit code when the state is `exited`. */
+    val exitCode: Int? = null,
+    /** Automatic restarts done before giving up (`restart.max_restarts` reached). */
+    val gaveUp: Int? = null,
 ) {
     val displayName get() = title ?: name
 
@@ -210,6 +219,8 @@ data class Session(
                 ports = (usage?.get("ports") as? JsonArray)?.map(JsonElement::getAsInt) ?: emptyList(),
                 command = json.str("command") ?: "",
                 wait = json.obj("wait")?.let(::waitLabel),
+                exitCode = if (kind == "exited") state.get("code")?.takeUnless { it.isJsonNull }?.asInt else null,
+                gaveUp = json.get("gave_up")?.takeUnless { it.isJsonNull }?.asInt,
             )
         }
 

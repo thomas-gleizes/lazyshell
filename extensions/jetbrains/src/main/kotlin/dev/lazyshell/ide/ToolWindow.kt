@@ -1,6 +1,7 @@
 package dev.lazyshell.ide
 
 import com.intellij.execution.filters.TextConsoleBuilderFactory
+import com.intellij.execution.filters.UrlFilter
 import com.intellij.execution.process.AnsiEscapeDecoder
 import com.intellij.execution.process.ProcessOutputTypes
 import com.intellij.execution.ui.ConsoleView
@@ -12,6 +13,7 @@ import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.DefaultActionGroup
+import com.intellij.openapi.actionSystem.Separator
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
@@ -54,8 +56,13 @@ class LazyshellPanel(private val project: Project) : JPanel(BorderLayout()), Dis
     private val service = project.getService(LazyshellService::class.java)
     private val model = DefaultListModel<Row>()
     private val list = JBList(model)
-    private val console: ConsoleView =
-        TextConsoleBuilderFactory.getInstance().createBuilder(project).console
+    private val console: ConsoleView = TextConsoleBuilderFactory.getInstance().createBuilder(project).apply {
+        addFilter(UrlFilter())
+        addFilter(LogLinkFilter(project) {
+            val status = service.status as? Status.Connected
+            LogContext(status?.config?.parent, status?.endpoint)
+        })
+    }.console
     private val message = JBLabel("", SwingConstants.CENTER)
     private val daemonButton = JButton("Start daemon")
     private val cards = CardLayout()
@@ -90,6 +97,8 @@ class LazyshellPanel(private val project: Project) : JPanel(BorderLayout()), Dis
         add(toolbar(), BorderLayout.NORTH)
 
         daemonButton.addActionListener { service.startDaemon(::showError) }
+        installPopup()
+        service.onReveal(this, ::select)
         service.addListener({ status ->
             ApplicationManager.getApplication().invokeLater({ render(status) }, project.disposed)
         }, this)
@@ -114,10 +123,63 @@ class LazyshellPanel(private val project: Project) : JPanel(BorderLayout()), Dis
             action("Reload lazyshell.yml", AllIcons.Actions.Refresh, { service.endpoint() != null }) {
                 service.run(::showError) { it.reload() }
             },
+            Separator.getInstance(),
+            action("Start group", AllIcons.Actions.RunAll, { selected() != null }) { groupCommand("start", selected()?.group) },
+            action("Stop group", AllIcons.Actions.Suspend, { selected() != null }) { groupCommand("stop", selected()?.group) },
+            action("Restart group", AllIcons.Actions.Restart, { selected() != null }) { groupCommand("restart", selected()?.group) },
         )
         val toolbar = ActionManager.getInstance().createActionToolbar("Lazyshell", group, true)
         toolbar.targetComponent = this
         return toolbar.component
+    }
+
+    private fun groupCommand(type: String, group: String?) {
+        group ?: return
+        service.command(type, group = group, onError = ::showError)
+    }
+
+    /** Right click: the actions of the session under the cursor, and of its group (also on a group title). */
+    private fun installPopup() {
+        list.addMouseListener(object : java.awt.event.MouseAdapter() {
+            override fun mousePressed(e: java.awt.event.MouseEvent) = maybeShow(e)
+            override fun mouseReleased(e: java.awt.event.MouseEvent) = maybeShow(e)
+
+            private fun maybeShow(e: java.awt.event.MouseEvent) {
+                if (!e.isPopupTrigger) return
+                val index = list.locationToIndex(e.point).takeIf { it >= 0 && list.getCellBounds(it, it)?.contains(e.point) == true } ?: return
+                val (session, group) = when (val row = model.getElementAt(index)) {
+                    is Row.Header -> null to row.group
+                    is Row.Item -> row.session to row.session.group
+                }
+                if (session != null) list.selectedIndex = index
+                val actions = DefaultActionGroup()
+                fun add(text: String, icon: javax.swing.Icon, run: () -> Unit) {
+                    actions.add(object : AnAction(text, null, icon), DumbAware {
+                        override fun actionPerformed(e: AnActionEvent) = run()
+                    })
+                }
+                if (session != null) {
+                    if (session.isActive) add("Stop ${session.displayName}", AllIcons.Actions.Suspend) { service.command("stop", session.name, onError = ::showError) }
+                    else add("Start ${session.displayName}", AllIcons.Actions.Execute) { service.command("start", session.name, onError = ::showError) }
+                    add("Restart ${session.displayName}", AllIcons.Actions.Restart) { service.command("restart", session.name, onError = ::showError) }
+                    actions.addSeparator()
+                }
+                add("Start group $group", AllIcons.Actions.RunAll) { groupCommand("start", group) }
+                add("Stop group $group", AllIcons.Actions.Suspend) { groupCommand("stop", group) }
+                add("Restart group $group", AllIcons.Actions.Restart) { groupCommand("restart", group) }
+                com.intellij.openapi.ui.popup.JBPopupFactory.getInstance()
+                    .createActionGroupPopup(null, actions, com.intellij.ide.DataManager.getInstance().getDataContext(list),
+                        com.intellij.openapi.ui.popup.JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, true)
+                    .show(com.intellij.ui.awt.RelativePoint(e))
+            }
+        })
+    }
+
+    /** Selects [name] in the list (from a notification). */
+    private fun select(name: String) {
+        val index = (0 until model.size()).firstOrNull { (model.getElementAt(it) as? Row.Item)?.session?.name == name } ?: return
+        list.selectedIndex = index
+        list.ensureIndexIsVisible(index)
     }
 
     private fun render(status: Status) {

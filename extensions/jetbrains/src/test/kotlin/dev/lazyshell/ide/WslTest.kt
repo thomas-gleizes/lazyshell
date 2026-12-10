@@ -36,4 +36,11 @@ class WslTest {
         assertContains(command.last(), ".local/bin")
         assertEquals(false, command.any { '"' in it })
     }
+
+    @Test
+    fun `a Linux path seen from Windows`() {
+        assertEquals("""\\wsl.localhost\Ubuntu\home\me\a.kt""", Wsl.toWindowsPath("Ubuntu", "/home/me/a.kt"))
+        // And back: what the UNC parser reads is what was built.
+        assertEquals(Wsl.Location("Ubuntu", "/home/me/a.kt"), Wsl.parse(Wsl.toWindowsPath("Ubuntu", "/home/me/a.kt")))
+    }
 }
