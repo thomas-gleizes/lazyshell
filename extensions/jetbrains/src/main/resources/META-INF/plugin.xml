@@ -1,0 +1,20 @@
+<idea-plugin>
+    <id>dev.lazyshell.ide</id>
+    <name>Lazyshell</name>
+    <vendor>lazyshell</vendor>
+    <description><![CDATA[
+        Shows the sessions of a project's <code>lazyshell.yml</code> (state, ports, CPU, memory) and
+        their live output in a tool window, and starts, stops and restarts them. It talks to the
+        lazyshell daemon through its JSON API; the sessions keep running when the IDE is closed.
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <toolWindow id="Lazyshell"
+                    anchor="bottom"
+                    secondary="false"
+                    icon="AllIcons.Debugger.ThreadRunning"
+                    factoryClass="dev.lazyshell.ide.LazyshellToolWindowFactory"/>
+    </extensions>
+</idea-plugin>
