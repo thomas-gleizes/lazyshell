@@ -1,3 +1,6 @@
 # Scripts exécutés par sh/python : toujours en LF, même avec core.autocrlf=true (WSL).
 *.sh text eol=lf
 *.py text eol=lf
+# Le wrapper Gradle est un script sh sans extension : LF obligatoire (WSL), CRLF pour le .bat.
+extensions/jetbrains/gradlew text eol=lf
+*.bat text eol=crlf
