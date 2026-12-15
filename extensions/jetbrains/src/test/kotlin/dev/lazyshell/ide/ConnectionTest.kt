@@ -73,4 +73,24 @@ class ConnectionTest {
         assertTrue("\"group\":\"back\"" in requests[0] && "\"session\"" !in requests[0], requests[0])
         assertTrue("\"session\":\"api\"" in requests[1], requests[1])
     }
+
+    @Test
+    fun `reads the environment of a session`() {
+        val socket = fakeDaemon(1) {
+            listOf("""{"type":"env","vars":[{"name":"PORT","value":"8080"},{"name":"TOKEN","value":"x"}]}""")
+        }
+        Connection.open(socket).use { conn ->
+            assertEquals(listOf("PORT" to "8080", "TOKEN" to "x"), conn.env("api"))
+        }
+    }
+
+    @Test
+    fun `reads uptime and restarts`() {
+        val json = com.google.gson.JsonParser.parseString(
+            """{"name":"a","group":"g","state":{"kind":"running"},"uptime_ms":90000,"restarts":3,"command":"x"}""",
+        ).asJsonObject
+        val session = Session.parse(json)
+        assertEquals(90_000L, session.uptimeMs)
+        assertEquals(3, session.restarts)
+    }
 }

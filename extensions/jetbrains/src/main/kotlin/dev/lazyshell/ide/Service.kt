@@ -12,7 +12,6 @@ import com.intellij.openapi.components.Service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.wm.ToolWindowManager
-import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
@@ -53,6 +52,7 @@ class LazyshellService(private val project: Project) : Disposable {
     private var connectedEndpoint: Endpoint? = null
     private var lastFailure = 0L
     private val lastAlert = HashMap<String, Long>()
+    private var autoStarted = false
     private val revealListeners = CopyOnWriteArrayList<(String) -> Unit>()
 
     /** Tests drive the status by hand: no polling while true. */
@@ -67,10 +67,17 @@ class LazyshellService(private val project: Project) : Disposable {
         paused = true
         executor.submit {}.get(5, TimeUnit.SECONDS) // a poll already under way is over
         status = next
+        listeners.forEach { it.statusChanged(next) }
     }
 
     init {
-        executor.scheduleWithFixedDelay(::refresh, 0, 1, TimeUnit.SECONDS)
+        executor.execute { runCatching { refresh() }; scheduleNext() }
+    }
+
+    /** The interval is read at every turn: a change in Settings applies without a restart. */
+    private fun scheduleNext() {
+        if (executor.isShutdown) return
+        executor.schedule({ runCatching { refresh() }; scheduleNext() }, LazyshellSettings.get().pollMillis, TimeUnit.MILLISECONDS)
     }
 
     fun addListener(listener: Listener, parent: Disposable) {
@@ -125,7 +132,10 @@ class LazyshellService(private val project: Project) : Disposable {
             try {
                 val command = when (val wsl = Wsl.parse(config.toString())) {
                     null -> {
-                        val binary = findBinary() ?: error("`lazyshell` not found in PATH, ~/.local/bin or ~/.cargo/bin")
+                        val binary = Binary.find(
+                            LazyshellSettings.get().state.binaryPath,
+                            System.getProperty("user.home"),
+                        ) { PathEnvironmentVariableUtil.findInPath("lazyshell")?.absolutePath }.getOrThrow()
                         GeneralCommandLine(binary, "up", config.toString()).withWorkDirectory(config.parent.toFile())
                     }
                     else -> GeneralCommandLine(Wsl.command(wsl.distro, wsl.linuxPath.substringBeforeLast('/', "/"), "lazyshell up"))
@@ -148,15 +158,6 @@ class LazyshellService(private val project: Project) : Disposable {
     private fun configFile(): Path? {
         val base = project.basePath ?: return null
         return Locator.findConfig(Path.of(base))
-    }
-
-    private fun findBinary(): String? {
-        PathEnvironmentVariableUtil.findInPath("lazyshell")?.let { return it.absolutePath }
-        val home = System.getProperty("user.home") ?: return null
-        return listOf(".local/bin/lazyshell", ".cargo/bin/lazyshell")
-            .map { Path.of(home, it) }
-            .firstOrNull { Files.isExecutable(it) }
-            ?.toString()
     }
 
     private fun requireConnection(): Connection {
@@ -210,6 +211,10 @@ class LazyshellService(private val project: Project) : Disposable {
             }
         }
         if (next !is Status.Connected) lastFailure = System.currentTimeMillis()
+        if (next is Status.NoDaemon && !autoStarted && LazyshellSettings.get().state.autoStartDaemon) {
+            autoStarted = true // once per project session: a daemon the user stops stays stopped
+            startDaemon { message -> notifyError("Could not start the lazyshell daemon", message) }
+        }
         if (next != status) {
             val previous = status
             status = next
@@ -225,12 +230,18 @@ class LazyshellService(private val project: Project) : Disposable {
             ApplicationManager.getApplication().invokeLater({ DaemonCodeAnalyzer.getInstance(project).restart() }, project.disposed)
         }
         val now = System.currentTimeMillis()
+        if (!LazyshellSettings.get().state.notifications) return
         for (alert in Alerts.between(previous.sessions, next.sessions)) {
             // A session stuck in a restart loop would notify at every turn.
             if (now - (lastAlert[alert.session.name] ?: 0L) < ALERT_COOLDOWN_MS) continue
             lastAlert[alert.session.name] = now
             notify(alert)
         }
+    }
+
+    private fun notifyError(title: String, message: String) {
+        NotificationGroupManager.getInstance().getNotificationGroup("Lazyshell")
+            .createNotification(title, message, NotificationType.ERROR).notify(project)
     }
 
     private fun notify(alert: Alert) {

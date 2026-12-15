@@ -106,6 +106,10 @@ class Connection private constructor(
         call(type, "group" to group)
     }
 
+    /** Variables injected into the session, secrets included: show them with care. */
+    fun env(session: String): List<Pair<String, String>> =
+        call("env", "session" to session).getAsJsonArray("vars").map { it.asJsonObject.let { v -> (v.str("name") ?: "") to (v.str("value") ?: "") } }
+
     fun reload() {
         call("reload")
     }
@@ -194,6 +198,9 @@ data class Session(
     val exitCode: Int? = null,
     /** Automatic restarts done before giving up (`restart.max_restarts` reached). */
     val gaveUp: Int? = null,
+    val uptimeMs: Long? = null,
+    /** Automatic restarts that led to the current run. */
+    val restarts: Int = 0,
 ) {
     val displayName get() = title ?: name
 
@@ -221,6 +228,8 @@ data class Session(
                 wait = json.obj("wait")?.let(::waitLabel),
                 exitCode = if (kind == "exited") state.get("code")?.takeUnless { it.isJsonNull }?.asInt else null,
                 gaveUp = json.get("gave_up")?.takeUnless { it.isJsonNull }?.asInt,
+                uptimeMs = json.long("uptime_ms"),
+                restarts = json.get("restarts")?.takeUnless { it.isJsonNull }?.asInt ?: 0,
             )
         }
 

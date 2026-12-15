@@ -20,6 +20,11 @@ cd extensions/jetbrains
 
 - Sessions are listed under their group. Toolbar: start / stop / restart the selected session, reload the file,
   then **start / stop / restart its whole group**. Right click a session or a group title for the same actions.
+- **Tabs** next to the list: *Output*, *Details* (state, PID, uptime, CPU, memory, restarts, command, whether the config
+  changed since the run, and the listening ports as links that open `http://localhost:<port>`) and *Environment* (the
+  variables injected into the session; values of names that look secret — `TOKEN`, `PASSWORD`, `KEY`… — stay masked until
+  you tick *Show secret values*). Environment is only read when you open the tab.
+- **Status bar**: `lazyshell: 5/8 running · 1 failed`, click to open the panel.
 - **Clickable output**: `path/File.kt:12:5`, stack-trace frames, compiler errors and Python tracebacks open the file
   at that line when it belongs to the project (found by absolute path, relative to the config folder or the project,
   or by file name); URLs open in the browser. Nothing is linked unless the file exists. Paths inside WSL are
@@ -39,6 +44,11 @@ Opening a file named `lazyshell.yml` or `lazyshell.yaml` turns on:
   `restart: always` / `reset_after` on a task. A group missing from `groups:` is only a hint.
 - **A button in the margin** of each `- name:` line: its icon shows the state (running, failed, waiting…), its menu
   starts, stops or restarts the session. Shown while the daemon is running.
+- **Quick fixes** (Alt+Enter) on the problems above: *Change to `db`* (closest name), *Create session `ghost`*, *Create
+  filter*, *Remove `ghost` from depends_on* (list or block style, drops the key when it was the only entry), *Rename to
+  `api-2`*, *Remove the alias*, and for tasks *Remove `ready`*, *Use `on-failure`*, *Remove `reset_after`*.
+- **Rename** (Shift+F6) on a session or filter name, at its declaration or in `depends_on` / `filters`: renames it
+  everywhere in the file, refusing a name that exists, equals an alias or would need YAML quotes.
 - **Colours** for session and filter names (declaration and references), under the keys `LAZYSHELL_SESSION` and
   `LAZYSHELL_FILTER`.
 - **References**: Ctrl+click a name in `depends_on` or `filters` to reach its declaration; completion offers the
@@ -46,7 +56,11 @@ Opening a file named `lazyshell.yml` or `lazyshell.yaml` turns on:
 - **Shell highlighting** inside `command:` (session and `ready`), when the IDE has the Shell Script plugin. Not
   available in IntelliJ IDEA Community, so it is only tested through another language there.
 
-Not done: renaming a session does not update the names that refer to it.
+## Settings
+
+*Settings | Tools | Lazyshell*: path of the `lazyshell` binary (empty: `PATH`, `~/.local/bin`, `~/.cargo/bin`), start the
+daemon when a project with a `lazyshell.yml` opens (off by default; runs `lazyshell up` once per IDE session, so the
+sessions marked `autostart: true` start), refresh interval (1 to 30 s), and notifications on/off.
 
 ## How it finds things
 
@@ -55,7 +69,7 @@ Not done: renaming a session does not update the names that refer to it.
 - Socket: `<runtime dir>/lazyshell/<fnv1a(config path)>.sock`. The runtime dir is tried from
   `$XDG_RUNTIME_DIR`, `/run/user/<uid>`, then `/tmp/lazyshell-<uid>`, because an IDE launched
   from a menu often lacks `XDG_RUNTIME_DIR`.
-- No daemon: the panel offers **Start daemon** (`lazyshell up`, binary looked up in `PATH`,
+- No daemon: the panel offers **Start daemon** (`lazyshell up`; binary from Settings, else `PATH`,
   `~/.local/bin`, `~/.cargo/bin`).
 
 ## Windows IDE, project in WSL

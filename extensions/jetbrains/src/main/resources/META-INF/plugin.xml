@@ -19,6 +19,9 @@
     <extensions defaultExtensionNs="com.intellij">
         <annotator language="yaml" implementationClass="dev.lazyshell.ide.edit.LazyshellAnnotator"/>
         <psi.referenceContributor language="yaml" implementation="dev.lazyshell.ide.edit.LazyshellReferenceContributor"/>
+        <applicationConfigurable parentId="tools" instance="dev.lazyshell.ide.LazyshellConfigurable"
+                                 id="dev.lazyshell.settings" displayName="Lazyshell"/>
+        <statusBarWidgetFactory id="dev.lazyshell.status" implementation="dev.lazyshell.ide.LazyshellStatusBarFactory"/>
         <notificationGroup id="Lazyshell" displayType="BALLOON"/>
         <runLineMarkerContributor language="yaml" implementationClass="dev.lazyshell.ide.LazyshellRunMarker"/>
         <renameHandler implementation="dev.lazyshell.ide.edit.LazyshellRenameHandler"/>

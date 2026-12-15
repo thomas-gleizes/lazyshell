@@ -68,6 +68,15 @@ class LazyshellPanel(private val project: Project) : JPanel(BorderLayout()), Dis
     private val cards = CardLayout()
     private val body = JPanel(cards)
     private val follower = Follower(console)
+    private val details = DetailsPanel()
+    private val env = EnvPanel(onRefresh = { loadEnv(force = true) })
+    private val tabs = com.intellij.ui.components.JBTabbedPane().apply {
+        addTab("Output", console.component)
+        addTab("Details", details)
+        addTab("Environment", env)
+        addChangeListener { if (selectedComponent === env) loadEnv() }
+    }
+    private var envLoadedFor: String? = null
     private var sessions: List<Session> = emptyList()
 
     /** True while the list model is refreshed: selection events then come from us, not the user. */
@@ -84,7 +93,7 @@ class LazyshellPanel(private val project: Project) : JPanel(BorderLayout()), Dis
 
         val splitter = Splitter(false, 0.3f).apply {
             firstComponent = JBScrollPane(list)
-            secondComponent = console.component
+            secondComponent = tabs
         }
         val empty = JPanel(BorderLayout()).apply {
             border = JBUI.Borders.empty(16)
@@ -182,6 +191,22 @@ class LazyshellPanel(private val project: Project) : JPanel(BorderLayout()), Dis
         list.ensureIndexIsVisible(index)
     }
 
+    /** Asks the daemon for the environment of the selected session (when the tab is open, or on demand). */
+    private fun loadEnv(force: Boolean = false) {
+        val name = selectedSession()?.name
+        if (name == null) {
+            envLoadedFor = null
+            env.clear()
+            return
+        }
+        if (!force && envLoadedFor == name) return
+        envLoadedFor = name
+        service.run(::showError) { connection ->
+            val vars = connection.env(name)
+            ApplicationManager.getApplication().invokeLater({ if (selectedSession()?.name == name) env.show(vars) }, project.disposed)
+        }
+    }
+
     private fun render(status: Status) {
         when (status) {
             is Status.Connected -> {
@@ -234,6 +259,8 @@ class LazyshellPanel(private val project: Project) : JPanel(BorderLayout()), Dis
     /** (Re)subscribes when the selection changes or the selected session starts a new run. */
     private fun followSelection() {
         val session = selectedSession()
+        details.update(session)
+        if (tabs.selectedComponent === env) loadEnv()
         val endpoint = service.endpoint()
         if (session == null || endpoint == null) return follower.stop()
         follower.follow(endpoint, session)
