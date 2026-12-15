@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 use super::feed;
@@ -104,6 +104,8 @@ pub struct Run {
     /// Définition avec laquelle ce processus a été lancé.
     spec: Spec,
     master: Mutex<Box<dyn MasterPty + Send>>,
+    /// Entrée du PTY : ce que les clients « terminal » tapent au clavier.
+    writer: Mutex<Box<dyn Write + Send>>,
 }
 
 impl Run {
@@ -436,6 +438,7 @@ impl Session {
         let mut child = pair.slave.spawn_command(cmd)?;
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader()?;
+        let writer = pair.master.take_writer()?;
 
         // Après une relance automatique, la fin de l'essai précédent reste lisible.
         let history = match (self.retrying.take(), &self.run) {
@@ -473,6 +476,7 @@ impl Session {
             sampler: Mutex::new(Sampler::new(pid, started_at)),
             spec: self.spec.clone(),
             master: Mutex::new(pair.master),
+            writer: Mutex::new(writer),
         });
 
         let reading = Arc::clone(&run);
@@ -606,6 +610,19 @@ impl Session {
                 pixel_height: 0,
             });
         }
+    }
+
+    /// Envoie des octets sur l'entrée du processus (comme des touches tapées).
+    pub fn input(&self, bytes: &[u8]) -> Result<()> {
+        let run = self
+            .run
+            .as_ref()
+            .filter(|_| self.is_active())
+            .ok_or_else(|| anyhow!(i18n::no_run(&self.name)))?;
+        let mut writer = run.writer.lock().unwrap();
+        writer.write_all(bytes)?;
+        writer.flush()?;
+        Ok(())
     }
 
     /// Variables de l'exécution en cours (ou dernière), à défaut de la définition courante.

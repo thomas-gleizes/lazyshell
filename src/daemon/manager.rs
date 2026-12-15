@@ -337,6 +337,11 @@ impl Manager {
         Ok(self.find(name)?.env())
     }
 
+    /// Écrit sur l'entrée du processus de la session.
+    pub fn input(&self, name: &str, bytes: &[u8]) -> Result<()> {
+        self.find(name)?.input(bytes)
+    }
+
     pub fn resize(&mut self, name: &str, rows: u16, cols: u16) -> Result<()> {
         let session = self
             .sessions

@@ -58,6 +58,16 @@ impl Filter {
         })
     }
 
+    /// Filtre ad hoc : ne garde que les lignes qui correspondent à `pattern` (sans tenir
+    /// compte de la casse). Sert à la recherche des clients, sans passer par le `lazyshell.yml`.
+    pub fn grep(pattern: &str) -> Result<Filter, String> {
+        Filter::from_raw(RawFilter {
+            name: "grep".to_string(),
+            include: Some(pattern.to_string()),
+            exclude: None,
+        })
+    }
+
     /// Les motifs, pour l'affichage : `include: … · exclude: …`.
     pub fn describe(&self) -> String {
         let mut parts = Vec::new();

@@ -15,6 +15,7 @@ use super::feed::{self, Item, RecvError};
 use super::{Command, Manager, ReloadReport, Subscription, limits};
 use crate::api;
 use crate::config::Config;
+use crate::filter::{Filter, LineFilter};
 use crate::i18n;
 use crate::paths;
 use crate::protocol::{
@@ -347,27 +348,98 @@ fn serve_json(mut stream: UnixStream, manager: &Mutex<Manager>, config_file: &Pa
                     message: i18n::chain(&err),
                 },
             },
-            Req::Subscribe { session } => {
+            Req::Subscribe {
+                session,
+                filters,
+                grep,
+            } => {
+                let selection = match line_filter(config_file, &filters, grep.as_deref()) {
+                    Ok(selection) => selection,
+                    Err(message) => {
+                        api::write_response(&mut stream, id.as_ref(), &Res::Error { message })?;
+                        continue;
+                    }
+                };
                 let subscription = manager.lock().unwrap().subscribe(&session);
                 match subscription {
                     Ok(subscription) => {
-                        return push_json_stream(stream, id.as_ref(), subscription);
+                        return push_json_stream(stream, id.as_ref(), subscription, selection);
                     }
                     Err(err) => Res::Error {
                         message: err.to_string(),
                     },
                 }
             }
+            Req::Filters { session } => match Config::parse(config_file) {
+                Ok(config) => Res::Filters {
+                    filters: config
+                        .filters_for(&session)
+                        .into_iter()
+                        .map(|filter| api::FilterDto {
+                            name: filter.name.clone(),
+                            description: filter.describe(),
+                        })
+                        .collect(),
+                },
+                Err(err) => Res::Error {
+                    message: i18n::chain(&err),
+                },
+            },
+            Req::Input { session, data } => match api::unbase64(&data) {
+                None => Res::Error {
+                    message: "`data` is not valid base64".to_string(),
+                },
+                Some(bytes) => match manager.lock().unwrap().input(&session, &bytes) {
+                    Ok(()) => Res::Ok,
+                    Err(err) => Res::Error {
+                        message: err.to_string(),
+                    },
+                },
+            },
+            Req::Watch => return push_json_sessions(stream, id.as_ref(), manager),
         };
         api::write_response(&mut stream, id.as_ref(), &response)?;
     }
 }
 
-/// Comme `push_stream`, en JSON : l'historique, la sortie en direct, puis `end`.
+/// Les filtres demandés par un abonné : ceux du `lazyshell.yml` par leur nom, plus un motif
+/// ad hoc. `None` quand rien n'est demandé (la sortie passe telle quelle).
+fn line_filter(
+    config_file: &Path,
+    names: &[String],
+    grep: Option<&str>,
+) -> Result<Option<LineFilter>, String> {
+    let grep = grep.filter(|pattern| !pattern.is_empty());
+    if names.is_empty() && grep.is_none() {
+        return Ok(None);
+    }
+    let mut chosen = Vec::new();
+    if !names.is_empty() {
+        let config = Config::parse(config_file).map_err(|err| i18n::chain(&err))?;
+        for wanted in names {
+            match config.filters.iter().find(|f| &f.name == wanted) {
+                Some(filter) => chosen.push(filter.clone()),
+                None => {
+                    let known: Vec<String> =
+                        config.filters.iter().map(|f| f.name.clone()).collect();
+                    return Err(i18n::unknown_filter(wanted, &known));
+                }
+            }
+        }
+    }
+    if let Some(pattern) = grep {
+        chosen.push(Filter::grep(pattern)?);
+    }
+    Ok(Some(LineFilter::new(chosen)))
+}
+
+/// Comme `push_stream`, en JSON : l'historique, la sortie en direct, puis `end`. Avec une
+/// sélection de lignes, seules celles qui passent sont envoyées (comme `logs -F`).
 fn push_json_stream(
     mut stream: UnixStream,
     id: Option<&serde_json::Value>,
     subscription: Subscription,
+    mut selection: Option<LineFilter>,
 ) -> Result<()> {
     use api::Response as Res;
     api::write_response(
@@ -377,18 +449,46 @@ fn push_json_stream(
             run_id: subscription.run_id,
         },
     )?;
+    let select = |selection: &mut Option<LineFilter>, data: Vec<u8>| match selection {
+        Some(filter) => filter.feed(&data),
+        None => data,
+    };
     let replay = Res::Output {
-        data: api::base64(&subscription.replay),
+        data: api::base64(&select(&mut selection, subscription.replay)),
     };
     api::write_response(&mut stream, id, &replay)?;
     loop {
         let response = match subscription.live.recv_timeout(Duration::from_secs(1)) {
-            Ok(Item::Data(chunk)) => Res::Output {
-                data: api::base64(&chunk),
-            },
-            Ok(Item::Skipped(bytes)) => Res::Skipped { bytes },
+            Ok(Item::Data(chunk)) => {
+                let kept = select(&mut selection, chunk);
+                if kept.is_empty() {
+                    continue;
+                }
+                Res::Output {
+                    data: api::base64(&kept),
+                }
+            }
+            Ok(Item::Skipped(bytes)) => {
+                // Une ligne a pu être coupée : elle ne sera jamais complétée.
+                if let Some(filter) = &mut selection {
+                    filter.reset();
+                }
+                Res::Skipped { bytes }
+            }
             Err(RecvError::Timeout) => Res::Ping,
             Err(RecvError::Closed) => {
+                // La ligne incomplète retenue par le filtre est jugée à son tour.
+                if let Some(rest) = selection.as_mut().map(LineFilter::finish)
+                    && !rest.is_empty()
+                {
+                    api::write_response(
+                        &mut stream,
+                        id,
+                        &Res::Output {
+                            data: api::base64(&rest),
+                        },
+                    )?;
+                }
                 api::write_response(&mut stream, id, &Res::End)?;
                 return Ok(());
             }
@@ -396,6 +496,36 @@ fn push_json_stream(
         api::write_response(&mut stream, id, &response)?;
     }
 }
+
+/// `watch` : la liste des sessions tout de suite, puis à chaque changement et au moins une
+/// fois par seconde (durées et consommation à jour, signe de vie).
+fn push_json_sessions(
+    mut stream: UnixStream,
+    id: Option<&serde_json::Value>,
+    manager: &Mutex<Manager>,
+) -> Result<()> {
+    let mut last_key = String::new();
+    let mut last_sent: Option<Instant> = None;
+    loop {
+        let sessions: Vec<api::SessionDto> = manager
+            .lock()
+            .unwrap()
+            .infos()
+            .iter()
+            .map(Into::into)
+            .collect();
+        let key = api::change_key(&sessions);
+        if key != last_key || last_sent.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
+            api::write_response(&mut stream, id, &api::Response::Sessions { sessions })?;
+            last_key = key;
+            last_sent = Some(Instant::now());
+        }
+        thread::sleep(WATCH_STEP);
+    }
+}
+
+/// Délai entre deux regards sur l'état des sessions pour `watch`.
+const WATCH_STEP: Duration = Duration::from_millis(100);
 
 /// Relit la config du projet et les réglages globaux ; si l'un des deux est refusé,
 /// rien ne change.
@@ -473,5 +603,89 @@ mod tests {
             ),
             "{received:?}"
         );
+    }
+
+    fn read_json_lines(client: UnixStream) -> Vec<serde_json::Value> {
+        use std::io::{BufRead, BufReader};
+        BufReader::new(client)
+            .lines()
+            .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+            .collect()
+    }
+
+    fn output_of(messages: &[serde_json::Value]) -> String {
+        let bytes: Vec<u8> = messages
+            .iter()
+            .filter(|m| m["type"] == "output")
+            .flat_map(|m| api::unbase64(m["data"].as_str().unwrap()).unwrap())
+            .collect();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    #[test]
+    fn a_json_stream_keeps_only_the_lines_that_pass_the_filter() {
+        let (daemon, client) = UnixStream::pair().unwrap();
+        let (tx, rx) = feed::channel(1024);
+        tx.send(b"ERROR late\nINFO live\nERR");
+        tx.send(b"OR split\nERROR unfinished");
+        drop(tx);
+        let subscription = Subscription {
+            run_id: 3,
+            replay: b"INFO old\nERROR old\n".to_vec(),
+            live: rx,
+        };
+        let filter = LineFilter::new(vec![Filter::grep("error").unwrap()]);
+        push_json_stream(daemon, None, subscription, Some(filter)).unwrap();
+
+        let messages = read_json_lines(client);
+        assert_eq!(messages[0]["type"], "subscribed");
+        assert_eq!(messages.last().unwrap()["type"], "end");
+        assert_eq!(
+            output_of(&messages),
+            "ERROR old\nERROR late\nERROR split\nERROR unfinished"
+        );
+    }
+
+    #[test]
+    fn a_json_stream_without_filter_is_unchanged() {
+        let (daemon, client) = UnixStream::pair().unwrap();
+        let (tx, rx) = feed::channel(1024);
+        tx.send(b"b\n");
+        drop(tx);
+        let subscription = Subscription {
+            run_id: 1,
+            replay: b"a\n".to_vec(),
+            live: rx,
+        };
+        push_json_stream(daemon, None, subscription, None).unwrap();
+        assert_eq!(output_of(&read_json_lines(client)), "a\nb\n");
+    }
+
+    #[test]
+    fn line_filter_resolves_names_and_refuses_unknown_ones() {
+        let dir =
+            std::env::temp_dir().join(format!("lazyshell-filter-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("lazyshell.yml");
+        std::fs::write(
+            &file,
+            "filters:\n  - name: errors\n    include: ERROR\nsessions:\n  - name: a\n    command: x\n",
+        )
+        .unwrap();
+        assert!(line_filter(&file, &[], None).unwrap().is_none());
+        assert!(line_filter(&file, &[], Some("")).unwrap().is_none());
+        assert!(
+            line_filter(&file, &["errors".into()], None)
+                .unwrap()
+                .is_some()
+        );
+        assert!(line_filter(&file, &[], Some("x")).unwrap().is_some());
+        let unknown = line_filter(&file, &["nope".into()], None).err().unwrap();
+        assert!(
+            unknown.contains("nope") && unknown.contains("errors"),
+            "{unknown}"
+        );
+        assert!(line_filter(&file, &[], Some("(")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

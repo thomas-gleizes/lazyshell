@@ -113,9 +113,26 @@ pub enum Request {
         session: String,
     },
     Reload,
+    /// `filters` : noms de filtres du `lazyshell.yml` ; `grep` : motif ad hoc (insensible à la
+    /// casse). Seules les lignes qui passent tous les filtres sont envoyées.
     Subscribe {
         session: String,
+        #[serde(default)]
+        filters: Vec<String>,
+        #[serde(default)]
+        grep: Option<String>,
     },
+    /// Filtres proposés pour une session (ceux qu'elle déclare, sinon tous).
+    Filters {
+        session: String,
+    },
+    /// Octets à envoyer sur l'entrée de la session (`data` en base64), comme des touches.
+    Input {
+        session: String,
+        data: String,
+    },
+    /// Transforme la connexion en flux : la liste des sessions, puis à chaque changement.
+    Watch,
 }
 
 /// Cible d'une commande : exactement l'un de `session` et `group`.
@@ -154,6 +171,9 @@ pub enum Response {
     Subscribed {
         run_id: u64,
     },
+    Filters {
+        filters: Vec<FilterDto>,
+    },
     /// Octets bruts du terminal (séquences ANSI comprises), en base64.
     Output {
         data: String,
@@ -188,12 +208,19 @@ pub fn write_response(
 }
 
 #[derive(Debug, Serialize)]
+pub struct FilterDto {
+    pub name: String,
+    /// Les motifs, lisibles : `include: … · exclude: …`.
+    pub description: String,
+}
+
+#[derive(Debug, Serialize)]
 pub struct EnvVar {
     pub name: String,
     pub value: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct SessionDto {
     pub name: String,
     pub title: Option<String>,
@@ -211,14 +238,14 @@ pub struct SessionDto {
     pub gave_up: Option<u32>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct UsageDto {
     pub cpu_percent: f32,
     pub memory_bytes: u64,
     pub ports: Vec<u16>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StateDto {
     NotStarted,
@@ -238,7 +265,7 @@ pub enum StateDto {
     },
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WaitDto {
     On { sessions: Vec<String> },
@@ -246,7 +273,7 @@ pub enum WaitDto {
     LaunchFailed { message: String },
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CauseDto {
     NotStarted,
@@ -338,6 +365,57 @@ impl From<Cause> for CauseDto {
     }
 }
 
+/// Ce qui compte comme un changement pour `watch` : tout, sauf ce qui bouge à chaque
+/// instant (durée de vie, CPU, mémoire, compte à rebours d'une relance).
+pub fn change_key(sessions: &[SessionDto]) -> String {
+    let mut sessions = sessions.to_vec();
+    for session in &mut sessions {
+        session.uptime_ms = 0;
+        if let Some(usage) = &mut session.usage {
+            usage.cpu_percent = 0.0;
+            usage.memory_bytes = 0;
+        }
+        if let StateDto::Restarting { delay_ms, .. } = &mut session.state {
+            *delay_ms = 0;
+        }
+    }
+    serde_json::to_string(&sessions).unwrap_or_default()
+}
+
+/// Inverse de [`base64`] ; refuse tout ce qui n'est pas du base64 standard bien formé.
+pub fn unbase64(text: &str) -> Option<Vec<u8>> {
+    fn value(byte: u8) -> Option<u32> {
+        match byte {
+            b'A'..=b'Z' => Some(u32::from(byte - b'A')),
+            b'a'..=b'z' => Some(u32::from(byte - b'a') + 26),
+            b'0'..=b'9' => Some(u32::from(byte - b'0') + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let bytes = text.as_bytes();
+    if !bytes.len().is_multiple_of(4) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    for (index, chunk) in bytes.chunks(4).enumerate() {
+        let last = (index + 1) * 4 == bytes.len();
+        let padding = chunk.iter().rev().take_while(|&&b| b == b'=').count();
+        if padding > 2 || (padding > 0 && !last) {
+            return None;
+        }
+        let mut n = 0u32;
+        for (i, &byte) in chunk.iter().enumerate() {
+            let v = if i >= 4 - padding { 0 } else { value(byte)? };
+            n |= v << (18 - 6 * i);
+        }
+        let all = [(n >> 16) as u8, (n >> 8) as u8, n as u8];
+        out.extend_from_slice(&all[..3 - padding]);
+    }
+    Some(out)
+}
+
 /// Base64 standard (RFC 4648, avec remplissage) : pas besoin d'une dépendance pour ça.
 pub fn base64(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -378,6 +456,78 @@ mod tests {
             assert_eq!(base64(input.as_bytes()), expected);
         }
         assert_eq!(base64(&[0xff, 0xfe, 0x00]), "//4A");
+    }
+
+    #[test]
+    fn unbase64_inverts_base64_and_refuses_garbage() {
+        for input in [
+            &b""[..],
+            b"f",
+            b"fo",
+            b"foo",
+            b"foob",
+            b"\x00\xff\x1b[A",
+            b"\r",
+        ] {
+            assert_eq!(unbase64(&base64(input)).as_deref(), Some(input));
+        }
+        for bad in ["Zg=", "Zg==Zg==", "Z===", "Zm 9", "Zm9*", "=Zg="] {
+            assert_eq!(unbase64(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn subscribe_takes_optional_filters_and_grep() {
+        let plain = parse(r#"{"type":"subscribe","session":"web"}"#).unwrap();
+        assert!(matches!(
+            plain.request,
+            Request::Subscribe { filters, grep: None, .. } if filters.is_empty()
+        ));
+        let filtered =
+            parse(r#"{"type":"subscribe","session":"web","filters":["errors"],"grep":"boom"}"#)
+                .unwrap();
+        assert!(matches!(
+            filtered.request,
+            Request::Subscribe { filters, grep: Some(g), .. } if filters == ["errors"] && g == "boom"
+        ));
+    }
+
+    #[test]
+    fn watch_ignores_what_changes_all_the_time() {
+        let mut session = SessionDto {
+            name: "a".into(),
+            title: None,
+            short_title: None,
+            group: "g".into(),
+            state: StateDto::Running,
+            uptime_ms: 10,
+            run_id: Some(1),
+            outdated: false,
+            pid: Some(5),
+            usage: Some(UsageDto {
+                cpu_percent: 1.0,
+                memory_bytes: 10,
+                ports: vec![80],
+            }),
+            command: "x".into(),
+            wait: None,
+            restarts: 0,
+            gave_up: None,
+        };
+        let before = change_key(std::slice::from_ref(&session));
+        session.uptime_ms = 5000;
+        session.usage.as_mut().unwrap().cpu_percent = 42.0;
+        session.usage.as_mut().unwrap().memory_bytes = 99;
+        assert_eq!(change_key(std::slice::from_ref(&session)), before);
+        session.usage.as_mut().unwrap().ports = vec![80, 81];
+        assert_ne!(change_key(std::slice::from_ref(&session)), before);
+        session.usage = Some(UsageDto {
+            cpu_percent: 0.0,
+            memory_bytes: 0,
+            ports: vec![80],
+        });
+        session.state = StateDto::Exited { code: 1 };
+        assert_ne!(change_key(std::slice::from_ref(&session)), before);
     }
 
     #[test]
