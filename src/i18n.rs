@@ -359,8 +359,8 @@ pub fn tab_terminal() -> &'static str {
 
 pub fn terminal_hint() -> &'static str {
     pick_static(
-        "Onglet Terminal : toutes les touches vont à la session   Ctrl+] pour revenir à la sortie",
-        "Terminal tab: every key goes to the session   Ctrl+] to go back to the output",
+        "Onglet Terminal : toutes les touches vont à la session   Ctrl+] ou Ctrl+P Ctrl+Q pour revenir à la sortie",
+        "Terminal tab: every key goes to the session   Ctrl+] or Ctrl+P Ctrl+Q to go back to the output",
     )
 }
 
@@ -531,7 +531,7 @@ Tab / clic basculer entre les onglets Sortie, Terminal, Env et Conso
 w          soft-wrap on/off (off : lignes tronquées)
 f          plein écran on/off (Échap : quitter)
 ←/→        défiler horizontalement (wrap off)
-i / Entrée onglet Terminal : les touches vont à la session (Ctrl+] : sortir)
+i / Entrée onglet Terminal : les touches vont à la session (Ctrl+] ou Ctrl+P Ctrl+Q : sortir)
 /          chercher dans la sortie (Entrée : occurrence la plus récente)
 n / N      occurrence plus ancienne / plus récente   Échap : effacer
 F          filtrer la sortie (filtres du lazyshell.yml)
@@ -558,7 +558,7 @@ Tab / click switch between the Output, Terminal, Env and Usage tabs
 w          soft-wrap on/off (off: lines truncated)
 f          fullscreen on/off (Esc: leave)
 ←/→        scroll horizontally (wrap off)
-i / Enter  Terminal tab: keys go to the session (Ctrl+]: leave)
+i / Enter  Terminal tab: keys go to the session (Ctrl+] or Ctrl+P Ctrl+Q: leave)
 /          search the output (Enter: most recent match)
 n / N      older / newer match   Esc: clear
 F          filter the output (filters from lazyshell.yml)

@@ -174,6 +174,8 @@ struct App {
     shutdown_requested: bool,
     /// Plein écran (`f`) : la sortie occupe tout le terminal, la liste est masquée.
     fullscreen: bool,
+    /// Séquence de sortie de l'onglet Terminal en cours de frappe (`Ctrl+P` retenu).
+    detach: keys::Detach,
     /// Intérieur du panneau de droite (sortie ou Env), mis à jour à chaque affichage.
     out_inner: Rect,
     /// Sélection à la souris dans le panneau, en coordonnées d'écran.
@@ -237,6 +239,7 @@ pub fn run(config_file: &Path, socket: &Path, scrollback_lines: usize) -> Result
         quit: false,
         shutdown_requested: false,
         fullscreen: false,
+        detach: keys::Detach::default(),
         out_inner: Rect::default(),
         selection: None,
         selected_text: String::new(),
@@ -716,16 +719,21 @@ impl App {
         })
     }
 
-    /// Onglet Terminal : tout est transmis à la session, sauf Ctrl+] qui ramène à la sortie.
+    /// Onglet Terminal : tout est transmis à la session, sauf `Ctrl+]` ou `Ctrl+P Ctrl+Q`, qui
+    /// ramènent à la sortie.
     fn on_terminal_key(&mut self, key: KeyEvent) {
-        if keys::is_leave(key) {
-            self.set_tab(Tab::Output);
-            return;
-        }
         let Some(view) = &mut self.view else { return };
         let Some(bytes) = keys::encode(key, view.parser.screen().application_cursor()) else {
             return;
         };
+        let (bytes, leave) = self.detach.process(&bytes);
+        if leave {
+            self.set_tab(Tab::Output);
+        }
+        let Some(view) = &mut self.view else { return };
+        if bytes.is_empty() {
+            return;
+        }
         // On tape sur le direct : plus de retour en arrière dans l'historique.
         view.scroll = 0;
         let session = view.session.clone();

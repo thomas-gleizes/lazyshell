@@ -56,10 +56,41 @@ pub fn encode(key: KeyEvent, application_cursor: bool) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-/// Ctrl+] : la touche qui sort de l'onglet Terminal. Selon le terminal, crossterm la décode en
-/// `]` ou en `5` (l'octet 0x1D), toujours avec Ctrl.
-pub fn is_leave(key: KeyEvent) -> bool {
-    key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char(']' | '5'))
+/// Reconnaît la façon de quitter un terminal attaché : `Ctrl+]`, ou `Ctrl+P` puis `Ctrl+Q`
+/// (comme docker). Le second existe parce que `]` demande AltGr sur un clavier AZERTY, où
+/// `Ctrl+]` est introuvable ; `Ctrl+P` seul est retenu jusqu'à la touche suivante et transmis
+/// si ce n'est pas `Ctrl+Q`.
+#[derive(Default)]
+pub struct Detach {
+    held: bool,
+}
+
+impl Detach {
+    const CTRL_P: u8 = 0x10;
+    const CTRL_Q: u8 = 0x11;
+    const CTRL_RIGHT_BRACKET: u8 = 0x1d;
+
+    /// Les octets de `input` à transmettre à la session, et si l'on doit se détacher (ce qui
+    /// suit la séquence de détachement est abandonné).
+    pub fn process(&mut self, input: &[u8]) -> (Vec<u8>, bool) {
+        let mut send = Vec::with_capacity(input.len());
+        for &byte in input {
+            match (byte, self.held) {
+                (Self::CTRL_RIGHT_BRACKET, _) | (Self::CTRL_Q, true) => {
+                    self.held = false;
+                    return (send, true);
+                }
+                (Self::CTRL_P, true) => send.push(Self::CTRL_P),
+                (Self::CTRL_P, false) => self.held = true,
+                (other, true) => {
+                    self.held = false;
+                    send.extend([Self::CTRL_P, other]);
+                }
+                (other, false) => send.push(other),
+            }
+        }
+        (send, false)
+    }
 }
 
 /// `Ctrl+lettre` et les quelques autres codes de contrôle ; `None` pour le reste.
@@ -137,13 +168,26 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_right_bracket_leaves_however_it_is_decoded() {
-        let ctrl = KeyModifiers::CONTROL;
-        assert!(is_leave(key(KeyCode::Char(']'), ctrl)));
-        assert!(is_leave(key(KeyCode::Char('5'), ctrl))); // what crossterm gives for byte 0x1D
-        assert!(!is_leave(key(KeyCode::Char(']'), KeyModifiers::NONE)));
-        assert!(!is_leave(key(KeyCode::Char('5'), KeyModifiers::NONE)));
-        assert!(!is_leave(key(KeyCode::Char('c'), ctrl)));
+    fn detach_by_ctrl_right_bracket_or_ctrl_p_ctrl_q() {
+        let mut detach = Detach::default();
+        assert_eq!(detach.process(b"ab"), (b"ab".to_vec(), false));
+        assert_eq!(detach.process(b"ab\x1dcd"), (b"ab".to_vec(), true));
+        assert_eq!(detach.process(b"ab\x10\x11cd"), (b"ab".to_vec(), true));
+        // La séquence peut arriver en deux fois.
+        assert_eq!(detach.process(b"\x10"), (vec![], false));
+        assert_eq!(detach.process(b"\x11"), (vec![], true));
+    }
+
+    #[test]
+    fn a_lone_ctrl_p_is_passed_on_with_the_next_key() {
+        let mut detach = Detach::default();
+        assert_eq!(detach.process(b"\x10"), (vec![], false));
+        assert_eq!(detach.process(b"x"), (vec![0x10, b'x'], false));
+        // Ctrl+P deux fois : le premier passe, le second reste en attente.
+        assert_eq!(detach.process(b"\x10\x10"), (vec![0x10], false));
+        assert_eq!(detach.process(b"\x11"), (vec![], true));
+        // Ctrl+Q seul n'est pas un détachement.
+        assert_eq!(detach.process(b"\x11"), (vec![0x11], false));
     }
 
     #[test]

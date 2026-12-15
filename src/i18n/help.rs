@@ -250,8 +250,8 @@ pub fn logs_list_filters() -> &'static str {
 
 pub fn attach() -> &'static str {
     pick_static(
-        "Se connecte au terminal d'une session, clavier compris (Ctrl+] pour se détacher, la session continue)",
-        "Attach to a session's terminal, keyboard included (Ctrl+] to detach, the session keeps running)",
+        "Se connecte au terminal d'une session, clavier compris (Ctrl+] ou Ctrl+P Ctrl+Q pour se détacher, la session continue)",
+        "Attach to a session's terminal, keyboard included (Ctrl+] or Ctrl+P Ctrl+Q to detach, the session keeps running)",
     )
 }
 

@@ -1,6 +1,6 @@
 //! `lazyshell attach <session>` : le terminal de la session dans le terminal courant, clavier
 //! compris, sans passer par la TUI (comme `docker attach`). Les octets tapés sont envoyés tels
-//! quels au PTY de la session ; `Ctrl+]` se détache sans rien arrêter.
+//! quels au PTY de la session ; `Ctrl+]` ou `Ctrl+P Ctrl+Q` se détache sans rien arrêter.
 
 use std::io::{IsTerminal, Read, Write};
 use std::path::PathBuf;
@@ -17,10 +17,8 @@ use tui_term::vt100;
 
 use crate::client::{Client, StreamEvent};
 use crate::daemon::State;
-use crate::{config, i18n, paths};
+use crate::{config, i18n, keys, paths};
 
-/// Octet de `Ctrl+]`, la touche pour se détacher.
-const DETACH: u8 = 0x1d;
 /// Attente maximale d'une sortie avant de regarder le clavier et la taille du terminal :
 /// borne le retard d'une frappe.
 const TICK: Duration = Duration::from_millis(5);
@@ -48,7 +46,7 @@ impl Drop for RawTerminal {
 
 /// Comment l'attachement s'est terminé.
 enum End {
-    /// `Ctrl+]`.
+    /// `Ctrl+]` ou `Ctrl+P Ctrl+Q`.
     Detached,
     /// L'exécution de la session est finie.
     SessionEnded,
@@ -103,6 +101,7 @@ pub fn run(name: &str, path: Option<PathBuf>) -> Result<()> {
         // L'historique n'est pas rejoué tel quel (des écrans entiers défileraient) : il sert à
         // reconstruire l'écran courant, puis le direct est écrit au fil de l'eau.
         let mut replayed = false;
+        let mut detach = keys::Detach::default();
         let mut screen = vt100::Parser::new(rows, cols, 0);
         loop {
             match stream.recv_timeout(TICK) {
@@ -124,11 +123,8 @@ pub fn run(name: &str, path: Option<PathBuf>) -> Result<()> {
             }
             let mut detached = false;
             while let Ok(chunk) = typed.try_recv() {
-                let (sent, stop) = match chunk.iter().position(|&b| b == DETACH) {
-                    Some(at) => (&chunk[..at], true),
-                    None => (&chunk[..], false),
-                };
-                if !sent.is_empty() && control.input(&name, sent.to_vec()).is_err() {
+                let (sent, stop) = detach.process(&chunk);
+                if !sent.is_empty() && control.input(&name, sent).is_err() {
                     // La session s'est arrêtée entre-temps.
                     break;
                 }
