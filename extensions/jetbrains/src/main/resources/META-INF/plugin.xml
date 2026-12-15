@@ -21,6 +21,7 @@
         <psi.referenceContributor language="yaml" implementation="dev.lazyshell.ide.edit.LazyshellReferenceContributor"/>
         <notificationGroup id="Lazyshell" displayType="BALLOON"/>
         <runLineMarkerContributor language="yaml" implementationClass="dev.lazyshell.ide.LazyshellRunMarker"/>
+        <renameHandler implementation="dev.lazyshell.ide.edit.LazyshellRenameHandler"/>
         <multiHostInjector implementation="dev.lazyshell.ide.edit.LazyshellInjector"/>
         <toolWindow id="Lazyshell"
                     anchor="bottom"

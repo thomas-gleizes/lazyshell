@@ -29,7 +29,9 @@ class LazyshellAnnotator : Annotator, DumbAware {
         }
         for (problem in Analyzer.problems(doc)) {
             val severity = if (problem.severity == Severity.ERROR) HighlightSeverity.ERROR else HighlightSeverity.WEAK_WARNING
-            holder.newAnnotation(severity, problem.message).range(problem.range).create()
+            val builder = holder.newAnnotation(severity, problem.message).range(problem.range)
+            problem.fixes.forEach { builder.withFix(TextFix(it)) }
+            builder.create()
         }
     }
 }
