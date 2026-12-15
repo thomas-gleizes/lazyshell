@@ -292,10 +292,11 @@ Inspect the environment and resource usage of a session, switch between projects
 | `S` / `X` / `R` | Start / stop / restart the whole group |
 | `PgUp` / `PgDn`, mouse wheel | Scroll the output |
 | `g` / `G` | Top of history / back to live |
-| `Tab`, click | Switch between the Output, Env and Usage tabs |
+| `Tab`, click | Switch between the Output, Terminal, Env and Usage tabs |
 | `w` | Soft-wrap on/off |
 | `←` / `→` | Scroll horizontally (wrap off) |
 | `f` | Fullscreen output (`Esc` to leave) |
+| `i` / `Enter` | Open the Terminal tab: every key goes to the running session (arrows, `Ctrl+C`, full-screen programs); `Ctrl+]` goes back to Output. The session's terminal is shared with the panel size |
 | `/`, `n` / `N` | Search the output, older / newer match (`Esc` clears) |
 | `F` | Choose an output filter from `lazyshell.yml` (`filters:`) |
 | mouse drag | Select text in the output panel and copy it to the clipboard |
@@ -320,6 +321,7 @@ the current directory.
 | `lazyshell start\|stop\|restart <name> [-g]` | Act on a session, or a group with `-g`. |
 | `lazyshell kill [-a]` | Stop every running session of the project (`-a`: of all projects). |
 | `lazyshell logs <name> [-f] [-n N] [--raw] [-F FILTER]...` | Print the output as plain text; `-f` follows, `-n` limits to the last N lines, `--raw` keeps ANSI sequences, `-F` keeps only the lines passing a [filter](#output-filters) (repeatable, applied before `-n`). `lazyshell logs --list-filters [name]` lists the filters. |
+| `lazyshell attach <name>` | Open a session's terminal in your terminal, keyboard included (arrows, `Ctrl+C`, full-screen programs), like the TUI's Terminal tab. `Ctrl+]` detaches and the session keeps running. Needs a real terminal (no pipe), a running session, and shares the session's terminal size. |
 | `lazyshell env <name>` | Print the environment injected into a session (`KEY=value`). |
 | `lazyshell reload` | Re-read the config and apply it to the running daemon. |
 | `lazyshell up` | Start the daemon in the background, without the TUI (runs until `down`). |

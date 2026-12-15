@@ -1,5 +1,6 @@
 mod api;
 mod app;
+mod attach;
 mod cli_text;
 mod client;
 mod config;
@@ -7,6 +8,7 @@ mod daemon;
 mod envfile;
 mod filter;
 mod i18n;
+mod keys;
 mod launcher;
 mod paths;
 mod plain;
@@ -97,6 +99,13 @@ enum Cli {
         filters: Vec<String>,
         #[arg(long, conflicts_with_all = ["filters", "follow", "lines", "raw"], help = help::logs_list_filters())]
         list_filters: bool,
+    },
+    #[command(about = help::attach())]
+    Attach {
+        #[arg(help = help::session_name(), value_name = help::name_value())]
+        name: String,
+        #[arg(help = help::config_path(), value_name = help::path_value())]
+        path: Option<PathBuf>,
     },
     #[command(about = help::env())]
     Env {
@@ -264,6 +273,7 @@ fn run() -> Result<()> {
                 )
             }
         }
+        Cli::Attach { name, path } => attach::run(&name, path),
         Cli::Help { command } => print_help(command.as_deref()),
         Cli::Env { name, path } => {
             let mut out = std::io::stdout().lock();

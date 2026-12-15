@@ -332,10 +332,56 @@ pub fn search_prompt(input: &str) -> String {
     )
 }
 
+pub fn attach_needs_terminal() -> &'static str {
+    pick_static(
+        "attach demande un terminal : l'entrée et la sortie ne doivent pas être redirigées",
+        "attach needs a terminal: neither input nor output may be redirected",
+    )
+}
+
+pub fn attach_detached(name: &str) -> String {
+    pick(
+        format!("[lazyshell] détaché de {name} (la session continue)"),
+        format!("[lazyshell] detached from {name} (the session keeps running)"),
+    )
+}
+
+pub fn attach_ended(name: &str) -> String {
+    pick(
+        format!("[lazyshell] {name} s'est terminée"),
+        format!("[lazyshell] {name} has ended"),
+    )
+}
+
+pub fn tab_terminal() -> &'static str {
+    pick_static("Terminal", "Terminal")
+}
+
+pub fn terminal_hint() -> &'static str {
+    pick_static(
+        "Onglet Terminal : toutes les touches vont à la session   Ctrl+] pour revenir à la sortie",
+        "Terminal tab: every key goes to the session   Ctrl+] to go back to the output",
+    )
+}
+
+pub fn terminal_needs_running() -> &'static str {
+    pick_static(
+        "Le terminal demande une session en cours d'exécution (s pour la lancer)",
+        "The terminal needs a running session (s to start it)",
+    )
+}
+
+pub fn terminal_needs_no_filter() -> &'static str {
+    pick_static(
+        "Retire le filtre de sortie (F) pour utiliser le terminal",
+        "Remove the output filter (F) to use the terminal",
+    )
+}
+
 pub fn footer_hints() -> &'static str {
     pick_static(
-        "1/2 panneau  j/k naviguer  s lancer  x arrêter  r relancer  / chercher  F filtre  w wrap  f plein écran  L recharger  ? aide  q quitter",
-        "1/2 panel  j/k navigate  s start  x stop  r restart  / search  F filter  w wrap  f fullscreen  L reload  ? help  q quit",
+        "1/2 panneau  j/k naviguer  s lancer  x arrêter  r relancer  / chercher  i terminal  F filtre  w wrap  f plein écran  L recharger  ? aide  q quitter",
+        "1/2 panel  j/k navigate  s start  x stop  r restart  / search  i terminal  F filter  w wrap  f fullscreen  L reload  ? help  q quit",
     )
 }
 
@@ -481,10 +527,11 @@ PgUp/PgDn  défiler la sortie
 molette    défiler la sortie
 glisser    sélectionner et copier le texte du panneau
 g / G      début de l'historique / retour au direct
-Tab / clic basculer entre les onglets Sortie, Env et Conso
+Tab / clic basculer entre les onglets Sortie, Terminal, Env et Conso
 w          soft-wrap on/off (off : lignes tronquées)
 f          plein écran on/off (Échap : quitter)
 ←/→        défiler horizontalement (wrap off)
+i / Entrée onglet Terminal : les touches vont à la session (Ctrl+] : sortir)
 /          chercher dans la sortie (Entrée : occurrence la plus récente)
 n / N      occurrence plus ancienne / plus récente   Échap : effacer
 F          filtrer la sortie (filtres du lazyshell.yml)
@@ -507,10 +554,11 @@ PgUp/PgDn  scroll the output
 wheel      scroll the output
 drag       select and copy the panel text
 g / G      top of history / back to live
-Tab / click switch between the Output, Env and Usage tabs
+Tab / click switch between the Output, Terminal, Env and Usage tabs
 w          soft-wrap on/off (off: lines truncated)
 f          fullscreen on/off (Esc: leave)
 ←/→        scroll horizontally (wrap off)
+i / Enter  Terminal tab: keys go to the session (Ctrl+]: leave)
 /          search the output (Enter: most recent match)
 n / N      older / newer match   Esc: clear
 F          filter the output (filters from lazyshell.yml)

@@ -248,6 +248,13 @@ pub fn logs_list_filters() -> &'static str {
     )
 }
 
+pub fn attach() -> &'static str {
+    pick_static(
+        "Se connecte au terminal d'une session, clavier compris (Ctrl+] pour se détacher, la session continue)",
+        "Attach to a session's terminal, keyboard included (Ctrl+] to detach, the session keeps running)",
+    )
+}
+
 pub fn env() -> &'static str {
     pick_static(
         "Affiche les variables d'environnement injectées dans une session (`CLÉ=valeur`)",

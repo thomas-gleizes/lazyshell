@@ -69,6 +69,14 @@ impl Client {
         })
     }
 
+    /// Écrit des touches sur l'entrée du processus de la session.
+    pub fn input(&mut self, session: &str, data: Vec<u8>) -> Result<()> {
+        self.expect_ok(Request::Input {
+            session: session.to_string(),
+            data,
+        })
+    }
+
     pub fn env(&mut self, session: &str) -> Result<Vec<(String, String)>> {
         match self.call(Request::Env {
             session: session.to_string(),
@@ -157,6 +165,11 @@ impl Stream {
     /// Attend le prochain événement ; `None` si le flux est rompu (équivaut à une fin).
     pub fn recv(&self) -> Option<StreamEvent> {
         self.rx.recv().ok()
+    }
+
+    /// Attend au plus `timeout` le prochain événement.
+    pub fn recv_timeout(&self, timeout: Duration) -> Result<StreamEvent, mpsc::RecvTimeoutError> {
+        self.rx.recv_timeout(timeout)
     }
 
     pub fn try_recv(&self) -> Option<StreamEvent> {

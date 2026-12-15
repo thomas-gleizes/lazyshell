@@ -15,7 +15,7 @@ use crate::api;
 use crate::daemon::{Command, ReloadReport, SessionInfo};
 use crate::i18n;
 
-pub const VERSION: u32 = 13;
+pub const VERSION: u32 = 14;
 /// Début de toute connexion, avant le moindre message : sert à reconnaître un client
 /// lazyshell et à comparer les versions, quel que soit le codage des messages.
 const MAGIC: &[u8; 4] = b"LZSH";
@@ -38,6 +38,11 @@ pub enum Request {
     /// Variables d'environnement injectées dans la session.
     Env {
         session: String,
+    },
+    /// Octets à envoyer sur l'entrée du processus de la session (mode terminal de la TUI).
+    Input {
+        session: String,
+        data: Vec<u8>,
     },
     /// Relit le fichier de config et l'applique.
     Reload,

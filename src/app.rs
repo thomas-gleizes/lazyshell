@@ -20,7 +20,7 @@ use crate::client::{Client, Stream, StreamEvent};
 use crate::config::Config;
 use crate::daemon::{Command, SessionInfo, State, Target};
 use crate::filter::{Filter, LineFilter};
-use crate::{i18n, paths, search};
+use crate::{i18n, keys, paths, search};
 
 /// Hauteur du panneau de la commande (cadre compris).
 const COMMAND_HEIGHT: u16 = 3;
@@ -76,16 +76,19 @@ enum Jump {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Output,
+    /// La même sortie, mais le clavier va à la session (voir `App::terminal_ready`).
+    Terminal,
     Env,
     Usage,
 }
 
 impl Tab {
-    const ALL: [Tab; 3] = [Tab::Output, Tab::Env, Tab::Usage];
+    const ALL: [Tab; 4] = [Tab::Output, Tab::Terminal, Tab::Env, Tab::Usage];
 
     fn label(self) -> &'static str {
         match self {
             Tab::Output => i18n::tab_output(),
+            Tab::Terminal => i18n::tab_terminal(),
             Tab::Env => i18n::tab_env(),
             Tab::Usage => i18n::tab_usage(),
         }
@@ -93,7 +96,8 @@ impl Tab {
 
     fn next(self) -> Tab {
         match self {
-            Tab::Output => Tab::Env,
+            Tab::Output => Tab::Terminal,
+            Tab::Terminal => Tab::Env,
             Tab::Env => Tab::Usage,
             Tab::Usage => Tab::Output,
         }
@@ -102,7 +106,8 @@ impl Tab {
     fn previous(self) -> Tab {
         match self {
             Tab::Output => Tab::Usage,
-            Tab::Env => Tab::Output,
+            Tab::Terminal => Tab::Output,
+            Tab::Env => Tab::Terminal,
             Tab::Usage => Tab::Env,
         }
     }
@@ -683,6 +688,53 @@ impl App {
         }
     }
 
+    /// Onglet Terminal actif : le clavier va à la session affichée, qui doit tourner, sans
+    /// filtre de sortie (il cacherait une partie de ce qu'elle écrit).
+    fn terminal_ready(&self) -> bool {
+        let info = self.current();
+        self.tab == Tab::Terminal
+            && self.filter.is_none()
+            && matches!(
+                info.state,
+                State::Running | State::Starting | State::NotReady
+            )
+            && self
+                .view
+                .as_ref()
+                .is_some_and(|view| view.session == info.name)
+    }
+
+    /// Pourquoi l'onglet Terminal ne reçoit pas le clavier, s'il est affiché sans le recevoir.
+    fn terminal_blocked(&self) -> Option<&'static str> {
+        if self.tab != Tab::Terminal || self.terminal_ready() {
+            return None;
+        }
+        Some(if self.filter.is_some() {
+            i18n::terminal_needs_no_filter()
+        } else {
+            i18n::terminal_needs_running()
+        })
+    }
+
+    /// Onglet Terminal : tout est transmis à la session, sauf Ctrl+] qui ramène à la sortie.
+    fn on_terminal_key(&mut self, key: KeyEvent) {
+        if keys::is_leave(key) {
+            self.set_tab(Tab::Output);
+            return;
+        }
+        let Some(view) = &mut self.view else { return };
+        let Some(bytes) = keys::encode(key, view.parser.screen().application_cursor()) else {
+            return;
+        };
+        // On tape sur le direct : plus de retour en arrière dans l'historique.
+        view.scroll = 0;
+        let session = view.session.clone();
+        if let Err(err) = self.control.input(&session, bytes) {
+            self.message = Some(i18n::labeled(&session, &err));
+            self.set_tab(Tab::Output);
+        }
+    }
+
     fn on_key(&mut self, key: KeyEvent) {
         self.message = None;
         if self.show_help {
@@ -695,6 +747,10 @@ impl App {
         }
         if self.input.is_some() {
             self.on_search_key(key);
+            return;
+        }
+        if self.terminal_ready() {
+            self.on_terminal_key(key);
             return;
         }
         let last = self.infos.len() - 1;
@@ -716,6 +772,8 @@ impl App {
                 }
                 Err(err) => self.message = Some(i18n::reload_refused(&err)),
             },
+            KeyCode::Char('i') => self.set_tab(Tab::Terminal),
+            KeyCode::Enter if self.focus == Focus::Sessions => self.set_tab(Tab::Terminal),
             KeyCode::Char('F') => self.open_picker(),
             KeyCode::Tab => self.set_tab(self.tab.next()),
             KeyCode::BackTab => self.set_tab(self.tab.previous()),
@@ -912,7 +970,7 @@ impl App {
     /// Défile vers le passé (`delta` > 0, sortie) ou vers le haut (onglet Env) ; négatif en sens inverse.
     fn scroll_by(&mut self, delta: isize) {
         match self.tab {
-            Tab::Output => {
+            Tab::Output | Tab::Terminal => {
                 if let Some(view) = &mut self.view {
                     view.scroll = view.scroll.saturating_add_signed(delta);
                 }
@@ -949,6 +1007,10 @@ impl App {
         let text = match (&self.input, &self.message) {
             (Some(input), _) => i18n::search_prompt(input),
             (None, Some(message)) => message.clone(),
+            (None, None) if self.terminal_ready() => i18n::terminal_hint().to_string(),
+            (None, None) if self.terminal_blocked().is_some() => {
+                self.terminal_blocked().unwrap_or_default().to_string()
+            }
             (None, None) => i18n::footer_hints().to_string(),
         };
         frame.render_widget(
@@ -1094,21 +1156,23 @@ impl App {
             spans.push(Span::styled(label, style));
             x += width;
         }
-        if let (Tab::Output, Some(filter)) = (self.tab, &self.filter) {
+        let shows_output = matches!(self.tab, Tab::Output | Tab::Terminal);
+        if let (true, Some(filter)) = (shows_output, &self.filter) {
             spans.push(Span::styled(
                 format!(" · {} ", i18n::filter_tag(&filter.name)),
                 Style::new().fg(Color::Yellow),
             ));
         }
-        if self.tab == Tab::Output && !self.wrap {
+        if shows_output && !self.wrap {
             spans.push(Span::raw(format!(" · {} ", i18n::nowrap_tag())));
         }
         let block = Block::new().borders(Borders::ALL).title(Line::from(spans));
         match self.tab {
             Tab::Env => return self.draw_env(frame, area, block),
             Tab::Usage => return self.draw_usage(frame, area, block),
-            Tab::Output => {}
+            Tab::Output | Tab::Terminal => {}
         }
+        let interactive = self.terminal_ready();
         let Some(view) = &mut self.view else {
             let hint = match &self.infos[self.selected].wait {
                 Some(wait) => i18n::wait_reason(wait),
@@ -1159,6 +1223,17 @@ impl App {
                             .set_style(Rect::new(x, y, width, 1), highlight);
                     }
                 }
+            }
+        }
+        // Mode terminal : le curseur du programme, là où les prochaines touches apparaîtront.
+        if interactive && view.scroll == 0 && !view.parser.screen().hide_cursor() {
+            let (row, col) = view.parser.screen().cursor_position();
+            let x = (col as usize)
+                .checked_sub(hscroll)
+                .map(|x| inner.x + x as u16);
+            let y = inner.y + row;
+            if let Some(x) = x.filter(|&x| x < inner.right() && y < inner.bottom()) {
+                frame.set_cursor_position((x, y));
             }
         }
         view.parser.screen_mut().set_scrollback(0);
@@ -1256,7 +1331,7 @@ impl App {
         let text = i18n::help_text();
         let area = frame
             .area()
-            .centered(Constraint::Length(74), Constraint::Length(26));
+            .centered(Constraint::Length(74), Constraint::Length(27));
         frame.render_widget(ratatui::widgets::Clear, area);
         frame.render_widget(
             Paragraph::new(text)

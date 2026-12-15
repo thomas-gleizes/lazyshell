@@ -233,6 +233,12 @@ fn serve(
                 Ok(()) => Response::Ok,
                 Err(err) => Response::Error(err.to_string()),
             },
+            Request::Input { session, data } => {
+                match manager.lock().unwrap().input(&session, &data) {
+                    Ok(()) => Response::Ok,
+                    Err(err) => Response::Error(err.to_string()),
+                }
+            }
             Request::Subscribe { session } => {
                 let subscription = manager.lock().unwrap().subscribe(&session);
                 match subscription {
