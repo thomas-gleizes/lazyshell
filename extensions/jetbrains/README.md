@@ -20,7 +20,14 @@ cd extensions/jetbrains
 
 - Sessions are listed under their group. Toolbar: start / stop / restart the selected session, reload the file,
   then **start / stop / restart its whole group**. Right click a session or a group title for the same actions.
-- **Tabs** next to the list: *Output*, *Details* (state, PID, uptime, CPU, memory, restarts, command, whether the config
+- **Output filters and search**: above the output, a box lists the `filters:` of `lazyshell.yml` that suit the session
+  (as in `lazyshell logs -F`), and a field searches the lines (regex, any case). The daemon does the filtering, so the
+  rules are exactly the CLI's. A line is held until its newline: a prompt without one shows up when it ends.
+- **Terminal** tab: a real terminal emulator (the IDE's JediTerm) on the selected session, keyboard included: arrows in
+  a REPL, Ctrl-C, full-screen programs. It needs a daemon that knows `input` (this repository's, from this version on)
+  and only connects while the tab is shown. The terminal of a session is **shared**: opening the tab resizes it to the
+  tab, and the TUI sees that size too.
+- **Tabs** next to the list: *Output*, *Terminal*, *Details* (state, PID, uptime, CPU, memory, restarts, command, whether the config
   changed since the run, and the listening ports as links that open `http://localhost:<port>`) and *Environment* (the
   variables injected into the session; values of names that look secret — `TOKEN`, `PASSWORD`, `KEY`… — stay masked until
   you tick *Show secret values*). Environment is only read when you open the tab.
@@ -60,7 +67,14 @@ Opening a file named `lazyshell.yml` or `lazyshell.yaml` turns on:
 
 *Settings | Tools | Lazyshell*: path of the `lazyshell` binary (empty: `PATH`, `~/.local/bin`, `~/.cargo/bin`), start the
 daemon when a project with a `lazyshell.yml` opens (off by default; runs `lazyshell up` once per IDE session, so the
-sessions marked `autostart: true` start), refresh interval (1 to 30 s), and notifications on/off.
+sessions marked `autostart: true` start), refresh interval (1 to 30 s; only used while the daemon does not push its changes, see below), and
+notifications on/off.
+
+## Live updates
+
+The plugin opens a `watch` stream: the daemon pushes the session list within about 100 ms of a change (and every second
+for uptime and CPU), instead of the plugin asking every second. Through `wsl.exe` that saves a lot of round trips. A
+daemon too old to know `watch` is polled at the refresh interval, as before, and so is a stream that keeps dying.
 
 ## How it finds things
 

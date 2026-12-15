@@ -93,4 +93,63 @@ class ConnectionTest {
         assertEquals(90_000L, session.uptimeMs)
         assertEquals(3, session.restarts)
     }
+
+    @Test
+    fun `subscribe carries the filters and the search`() {
+        val requests = mutableListOf<String>()
+        val socket = fakeDaemon(1) { line -> requests += line; emptyList() }
+        Connection.open(socket).use { conn ->
+            conn.subscribe("api")
+            conn.subscribe("api", listOf("errors"), "boom")
+            // The daemon reads line by line: wait until both arrived.
+            val deadline = System.currentTimeMillis() + 2000
+            while (requests.size < 2 && System.currentTimeMillis() < deadline) Thread.sleep(10)
+        }
+        assertTrue("filters" !in requests[0] && "grep" !in requests[0], requests[0])
+        assertTrue("\"filters\":[\"errors\"]" in requests[1] && "\"grep\":\"boom\"" in requests[1], requests[1])
+    }
+
+    @Test
+    fun `lists the filters of a session`() {
+        val socket = fakeDaemon(1) {
+            listOf("""{"type":"filters","filters":[{"name":"errors","description":"include: ERROR"},{"name":"q"}]}""")
+        }
+        Connection.open(socket).use { conn ->
+            assertEquals(listOf(LogFilter("errors", "include: ERROR"), LogFilter("q", "")), conn.filters("api"))
+        }
+    }
+
+    @Test
+    fun `input is sent as base64 and resize as numbers`() {
+        val requests = mutableListOf<String>()
+        val socket = fakeDaemon(1) { line -> requests += line; listOf("""{"type":"ok"}""") }
+        Connection.open(socket).use { conn ->
+            conn.input("api", "a\r\u0003".toByteArray())
+            conn.resize("api", 24, 80)
+        }
+        assertTrue("\"data\":\"YQ0D\"" in requests[0], requests[0])
+        assertTrue("\"rows\":24" in requests[1] && "\"cols\":80" in requests[1], requests[1])
+    }
+
+    @Test
+    fun `watch hands over each pushed list until the daemon hangs up`() {
+        val one = """{"type":"sessions","sessions":[{"name":"a","group":"g","state":{"kind":"running"},"command":"x"}]}"""
+        val two = """{"type":"sessions","sessions":[{"name":"a","group":"g","state":{"kind":"exited","code":1},"command":"x"}]}"""
+        val socket = fakeDaemon(1) { listOf(one, two) }
+        val seen = mutableListOf<String>()
+        Connection.open(socket).use { conn ->
+            val closer = thread { Thread.sleep(300); conn.close() }
+            runCatching { conn.watch { seen += it.single().stateLabel } }
+            closer.join()
+        }
+        assertEquals(listOf("running", "exited (1)"), seen)
+    }
+
+    @Test
+    fun `watch tells an old daemon apart`() {
+        val socket = fakeDaemon(1) { listOf("""{"type":"error","message":"invalid request: unknown variant `watch`"}""") }
+        Connection.open(socket).use { conn ->
+            assertEquals(WatchEnd.UNSUPPORTED, conn.watch { })
+        }
+    }
 }

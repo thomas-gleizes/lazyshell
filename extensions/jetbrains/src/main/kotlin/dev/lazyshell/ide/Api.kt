@@ -114,9 +114,47 @@ class Connection private constructor(
         call("reload")
     }
 
-    /** Turns this connection into an output stream; read it with [readMessage]. */
-    fun subscribe(session: String) {
-        send(request("subscribe", arrayOf("session" to session)))
+    /**
+     * Turns this connection into an output stream; read it with [readMessage]. With [filters]
+     * (names from the config) and/or [grep] (case-insensitive regex) the daemon only sends the
+     * lines that pass all of them.
+     */
+    fun subscribe(session: String, filters: List<String> = emptyList(), grep: String = "") {
+        val message = request("subscribe", arrayOf("session" to session))
+        if (filters.isNotEmpty()) message.add("filters", JsonArray().apply { filters.forEach(::add) })
+        if (grep.isNotEmpty()) message.addProperty("grep", grep)
+        send(message)
+    }
+
+    /** The line filters of the config that suit [session]. */
+    fun filters(session: String): List<LogFilter> =
+        call("filters", "session" to session).getAsJsonArray("filters").map {
+            it.asJsonObject.let { f -> LogFilter(f.str("name") ?: "", f.str("description") ?: "") }
+        }
+
+    /** Types [bytes] into the session, as if on its terminal. */
+    fun input(session: String, bytes: ByteArray) {
+        call("input", "session" to session, "data" to Base64.getEncoder().encodeToString(bytes))
+    }
+
+    fun resize(session: String, rows: Int, cols: Int) {
+        call("resize", "session" to session, "rows" to rows, "cols" to cols)
+    }
+
+    /**
+     * Turns this connection into a stream of session lists, which the daemon pushes when
+     * something changes, and hands each to [onSessions] until the connection ends. A daemon
+     * that does not know `watch` answers with an error: [WatchEnd.UNSUPPORTED].
+     */
+    fun watch(onSessions: (List<Session>) -> Unit): WatchEnd {
+        send(request("watch", emptyArray<Pair<String, Any>>()))
+        while (true) {
+            val message = readMessage() ?: return WatchEnd.ENDED
+            when (message.str("type")) {
+                "sessions" -> onSessions(parseSessions(message))
+                "error" -> return WatchEnd.UNSUPPORTED
+            }
+        }
     }
 
     override fun close() {
@@ -169,6 +207,15 @@ class Connection private constructor(
         }
     }
 }
+
+enum class WatchEnd { ENDED, UNSUPPORTED }
+
+/** A line filter declared in `lazyshell.yml`. */
+data class LogFilter(val name: String, val description: String)
+
+/** The sessions of a `sessions` message (reply to `list`, or pushed after `watch`). */
+fun parseSessions(message: JsonObject): List<Session> =
+    message.getAsJsonArray("sessions").map { Session.parse(it.asJsonObject) }
 
 /** The daemon (or the WSL bridge) hung up before the handshake; 127 = `lazyshell` not found. */
 class ConnectionEnded(val detail: String, val exitCode: Int? = null) : IOException(detail.ifBlank { "connection closed" })

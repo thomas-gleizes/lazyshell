@@ -31,6 +31,7 @@ sealed interface Status {
 }
 
 private const val WSL_RETRY_MS = 5_000L
+private const val WATCH_RETRY_MS = 5_000L
 private const val ALERT_COOLDOWN_MS = 30_000L
 
 /**
@@ -53,6 +54,13 @@ class LazyshellService(private val project: Project) : Disposable {
     private var lastFailure = 0L
     private val lastAlert = HashMap<String, Long>()
     private var autoStarted = false
+    private var watcher: Watcher? = null
+
+    @Volatile
+    private var watcherEnded = 0L
+
+    /** Endpoint of a daemon that answered `watch` with an error (too old): polled instead. */
+    private var watchUnsupported: Endpoint? = null
     private val revealListeners = CopyOnWriteArrayList<(String) -> Unit>()
 
     /** Tests drive the status by hand: no polling while true. */
@@ -74,7 +82,10 @@ class LazyshellService(private val project: Project) : Disposable {
         executor.execute { runCatching { refresh() }; scheduleNext() }
     }
 
-    /** The interval is read at every turn: a change in Settings applies without a restart. */
+    /**
+     * The interval is read at every turn: a change in Settings applies without a restart. While
+     * the daemon pushes its changes ([Watcher]) the poll only checks that nothing is stale.
+     */
     private fun scheduleNext() {
         if (executor.isShutdown) return
         executor.schedule({ runCatching { refresh() }; scheduleNext() }, LazyshellSettings.get().pollMillis, TimeUnit.MILLISECONDS)
@@ -95,7 +106,7 @@ class LazyshellService(private val project: Project) : Disposable {
                 dropConnection()
                 ApplicationManager.getApplication().invokeLater { onError(e.message ?: e.toString()) }
             }
-            refresh()
+            refresh(force = true)
         }
     }
 
@@ -151,7 +162,7 @@ class LazyshellService(private val project: Project) : Disposable {
             } catch (e: Exception) {
                 ApplicationManager.getApplication().invokeLater { onError(e.message ?: e.toString()) }
             }
-            executor.execute(::refresh)
+            executor.execute { refresh(force = true) }
         }
     }
 
@@ -177,8 +188,9 @@ class LazyshellService(private val project: Project) : Disposable {
         connectedEndpoint = null
     }
 
-    private fun refresh() {
+    private fun refresh(force: Boolean = false) {
         if (paused) return
+        if (!force && status is Status.Connected && watcher?.isLive() == true) return
         val config = configFile()
         // Each attempt through WSL starts a process: do not hammer a daemon that is down.
         val previous = status
@@ -215,11 +227,70 @@ class LazyshellService(private val project: Project) : Disposable {
             autoStarted = true // once per project session: a daemon the user stops stays stopped
             startDaemon { message -> notifyError("Could not start the lazyshell daemon", message) }
         }
-        if (next != status) {
-            val previous = status
-            status = next
-            listeners.forEach { it.statusChanged(next) }
-            afterChange(previous, next)
+        publish(next)
+        if (next is Status.Connected) watchSessions(next.config, next.endpoint)
+    }
+
+    /** Makes [next] the status and tells whoever listens. Only called on the executor. */
+    private fun publish(next: Status) {
+        if (next == status) return
+        val previous = status
+        status = next
+        listeners.forEach { it.statusChanged(next) }
+        afterChange(previous, next)
+    }
+
+    private fun watchSessions(config: Path, endpoint: Endpoint) {
+        if (endpoint == watchUnsupported) return
+        // A watcher that keeps dying at once must not be restarted in a tight loop.
+        if (System.currentTimeMillis() - watcherEnded < WATCH_RETRY_MS) return
+        if (watcher?.let { it.endpoint == endpoint && it.isLive() } == true) return
+        watcher?.close()
+        watcher = Watcher(config, endpoint).also { it.start() }
+    }
+
+    /**
+     * A connection on which the daemon pushes the session list as soon as something changes,
+     * instead of us asking every second (which, through `wsl.exe`, is a lot of round trips).
+     * It feeds the same [publish] as the poll; when it ends, the poll takes over again.
+     */
+    private inner class Watcher(val config: Path, val endpoint: Endpoint) : Thread("lazyshell-watcher") {
+        @Volatile
+        private var connection: Connection? = null
+
+        @Volatile
+        private var closed = false
+
+        init {
+            isDaemon = true
+        }
+
+        fun isLive() = isAlive && !closed
+
+        fun close() {
+            closed = true
+            connection?.close()
+        }
+
+        override fun run() {
+            try {
+                val conn = Connection.open(endpoint)
+                connection = conn
+                if (closed) return conn.close()
+                val end = conn.watch { sessions ->
+                    executor.execute { if (!paused && !closed) publish(Status.Connected(config, endpoint, sessions)) }
+                }
+                // A daemon without `watch`: keep polling it.
+                if (end == WatchEnd.UNSUPPORTED) watchUnsupported = endpoint
+            } catch (_: java.io.IOException) {
+                // The daemon went away: the poll will find out what happened.
+            } catch (e: Exception) {
+                log.info("lazyshell watcher failed", e)
+            } finally {
+                connection?.close()
+                watcherEnded = System.currentTimeMillis()
+                if (!executor.isShutdown) executor.execute { if (watcher === this) watcher = null; refresh(force = true) }
+            }
         }
     }
 
@@ -253,6 +324,7 @@ class LazyshellService(private val project: Project) : Disposable {
     }
 
     override fun dispose() {
+        watcher?.close()
         executor.shutdownNow()
         dropConnection()
     }

@@ -68,13 +68,20 @@ class LazyshellPanel(private val project: Project) : JPanel(BorderLayout()), Dis
     private val cards = CardLayout()
     private val body = JPanel(cards)
     private val follower = Follower(console)
+    private val output = OutputPanel(console) { followSelection() }
+    private var filtersFor: String? = null
+    private val terminal = TerminalTab()
     private val details = DetailsPanel()
     private val env = EnvPanel(onRefresh = { loadEnv(force = true) })
     private val tabs = com.intellij.ui.components.JBTabbedPane().apply {
-        addTab("Output", console.component)
+        addTab("Output", output)
+        addTab("Terminal", terminal)
         addTab("Details", details)
         addTab("Environment", env)
-        addChangeListener { if (selectedComponent === env) loadEnv() }
+        addChangeListener {
+            if (selectedComponent === env) loadEnv()
+            followTerminal()
+        }
     }
     private var envLoadedFor: String? = null
     private var sessions: List<Session> = emptyList()
@@ -263,7 +270,31 @@ class LazyshellPanel(private val project: Project) : JPanel(BorderLayout()), Dis
         if (tabs.selectedComponent === env) loadEnv()
         val endpoint = service.endpoint()
         if (session == null || endpoint == null) return follower.stop()
-        follower.follow(endpoint, session)
+        loadFilters(session.name)
+        follower.follow(endpoint, session, output.selection())
+        followTerminal()
+    }
+
+    /** The terminal only connects while its tab is the one shown. */
+    private fun followTerminal() {
+        val endpoint = service.endpoint()
+        if (tabs.selectedComponent !== terminal || endpoint == null) return terminal.release()
+        terminal.show(endpoint, selectedSession())
+    }
+
+    /** Asks which filters suit the selected session, once per selection. */
+    private fun loadFilters(name: String) {
+        if (filtersFor == name) return
+        filtersFor = name
+        // Nothing to bother the user with: the box just stays hidden, and the next selection asks again.
+        service.run({ filtersFor = null }) { connection ->
+            val filters = try {
+                connection.filters(name)
+            } catch (_: ApiError) {
+                emptyList() // a daemon without `filters`: no box, plain output
+            }
+            ApplicationManager.getApplication().invokeLater({ if (selectedSession()?.name == name) output.setFilters(filters) }, project.disposed)
+        }
     }
 
     private fun showError(text: String) {
@@ -272,6 +303,7 @@ class LazyshellPanel(private val project: Project) : JPanel(BorderLayout()), Dis
 
     override fun dispose() {
         follower.stop()
+        terminal.release()
     }
 }
 
@@ -311,12 +343,12 @@ private class SessionRenderer : ColoredListCellRenderer<Row>() {
  */
 private class Follower(private val console: ConsoleView) {
     private var thread: Thread? = null
-    private var followed: Pair<String, Long?>? = null
+    private var followed: Triple<String, Long?, LineSelection>? = null
     private var connection: Connection? = null
 
     @Synchronized
-    fun follow(endpoint: Endpoint, session: Session) {
-        val key = session.name to session.runId
+    fun follow(endpoint: Endpoint, session: Session, selection: LineSelection) {
+        val key = Triple(session.name, session.runId, selection)
         if (key == followed && thread?.isAlive == true) return
         // Same run, stream already ended: nothing more will come until the run changes.
         if (key == followed && thread != null) return
@@ -327,7 +359,7 @@ private class Follower(private val console: ConsoleView) {
         }
         followed = key
         console.clear()
-        thread = Thread({ pump(endpoint, session.name) }, "lazyshell-output-${session.name}").apply {
+        thread = Thread({ pump(endpoint, session.name, selection) }, "lazyshell-output-${session.name}").apply {
             isDaemon = true
             start()
         }
@@ -341,7 +373,7 @@ private class Follower(private val console: ConsoleView) {
         followed = null
     }
 
-    private fun pump(endpoint: Endpoint, name: String) {
+    private fun pump(endpoint: Endpoint, name: String, selection: LineSelection) {
         val decoder = Utf8Stream()
         val ansi = AnsiEscapeDecoder()
         fun print(text: String) {
@@ -353,7 +385,7 @@ private class Follower(private val console: ConsoleView) {
         try {
             val conn = Connection.open(endpoint)
             synchronized(this) { connection = conn }
-            conn.subscribe(name)
+            conn.subscribe(name, selection.filters, selection.grep)
             while (true) {
                 val message = conn.readMessage() ?: break
                 when (message.str("type")) {
