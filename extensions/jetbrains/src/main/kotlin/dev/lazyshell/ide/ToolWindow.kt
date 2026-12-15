@@ -133,6 +133,8 @@ class LazyshellPanel(private val project: Project) : JPanel(BorderLayout()), Dis
             service.run(::showError) { it.command(type, session.name) }
         }
         val group = DefaultActionGroup(
+            action("Open lazyshell.yml", AllIcons.Actions.EditSource, { service.configFile() != null }) { openConfig() },
+            Separator.getInstance(),
             action("Start", AllIcons.Actions.Execute, { selected()?.isActive == false }) { command("start") },
             action("Stop", AllIcons.Actions.Suspend, { selected()?.isActive == true }) { command("stop") },
             action("Restart", AllIcons.Actions.Restart, { selected() != null }) { command("restart") },
@@ -147,6 +149,14 @@ class LazyshellPanel(private val project: Project) : JPanel(BorderLayout()), Dis
         val toolbar = ActionManager.getInstance().createActionToolbar("Lazyshell", group, true)
         toolbar.targetComponent = this
         return toolbar.component
+    }
+
+    /** Opens the project's `lazyshell.yml` in the editor. */
+    private fun openConfig() {
+        val path = service.configFile() ?: return
+        val file = com.intellij.openapi.vfs.LocalFileSystem.getInstance().refreshAndFindFileByNioFile(path)
+        if (file == null) return showError("Cannot open $path")
+        com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).openFile(file, true)
     }
 
     private fun groupCommand(type: String, group: String?) {

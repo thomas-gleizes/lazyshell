@@ -166,7 +166,8 @@ class LazyshellService(private val project: Project) : Disposable {
         }
     }
 
-    private fun configFile(): Path? {
+    /** The project's `lazyshell.yml`, if it has one. */
+    fun configFile(): Path? {
         val base = project.basePath ?: return null
         return Locator.findConfig(Path.of(base))
     }
