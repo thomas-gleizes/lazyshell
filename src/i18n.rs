@@ -527,7 +527,7 @@ PgUp/PgDn  défiler la sortie
 molette    défiler la sortie
 glisser    sélectionner et copier le texte du panneau
 g / G      début de l'historique / retour au direct
-Tab / clic basculer entre les onglets Sortie, Terminal, Env et Conso
+Tab / clic basculer entre les onglets Sortie, Env et Conso
 w          soft-wrap on/off (off : lignes tronquées)
 f          plein écran on/off (Échap : quitter)
 ←/→        défiler horizontalement (wrap off)
@@ -554,7 +554,7 @@ PgUp/PgDn  scroll the output
 wheel      scroll the output
 drag       select and copy the panel text
 g / G      top of history / back to live
-Tab / click switch between the Output, Terminal, Env and Usage tabs
+Tab / click switch between the Output, Env and Usage tabs
 w          soft-wrap on/off (off: lines truncated)
 f          fullscreen on/off (Esc: leave)
 ←/→        scroll horizontally (wrap off)

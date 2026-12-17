@@ -83,7 +83,8 @@ enum Tab {
 }
 
 impl Tab {
-    const ALL: [Tab; 4] = [Tab::Output, Tab::Terminal, Tab::Env, Tab::Usage];
+    /// Dans l'ordre d'affichage ; le terminal, à part, est en dernier.
+    const ALL: [Tab; 4] = [Tab::Output, Tab::Env, Tab::Usage, Tab::Terminal];
 
     fn label(self) -> &'static str {
         match self {
@@ -96,18 +97,17 @@ impl Tab {
 
     fn next(self) -> Tab {
         match self {
-            Tab::Output => Tab::Terminal,
-            Tab::Terminal => Tab::Env,
+            Tab::Output => Tab::Env,
             Tab::Env => Tab::Usage,
-            Tab::Usage => Tab::Output,
+            // Le terminal n'est pas dans le tour des onglets : on y entre avec `i`.
+            Tab::Usage | Tab::Terminal => Tab::Output,
         }
     }
 
     fn previous(self) -> Tab {
         match self {
-            Tab::Output => Tab::Usage,
-            Tab::Terminal => Tab::Output,
-            Tab::Env => Tab::Terminal,
+            Tab::Output | Tab::Terminal => Tab::Usage,
+            Tab::Env => Tab::Output,
             Tab::Usage => Tab::Env,
         }
     }
@@ -1153,6 +1153,11 @@ impl App {
         let mut x = area.x + 1 + spans[0].width() as u16;
         self.tab_areas.clear();
         for tab in Tab::ALL {
+            if tab == Tab::Terminal {
+                // À part des onglets du tour (`Tab`) : on y entre avec `i`.
+                spans.push(Span::styled(" │", Style::new().fg(Color::DarkGray)));
+                x += 2;
+            }
             let label = format!(" {} ", tab.label());
             let width = label.chars().count() as u16;
             let style = if tab == self.tab {

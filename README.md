@@ -292,7 +292,7 @@ Inspect the environment and resource usage of a session, switch between projects
 | `S` / `X` / `R` | Start / stop / restart the whole group |
 | `PgUp` / `PgDn`, mouse wheel | Scroll the output |
 | `g` / `G` | Top of history / back to live |
-| `Tab`, click | Switch between the Output, Terminal, Env and Usage tabs |
+| `Tab`, click | Switch between the Output, Env and Usage tabs (the Terminal tab, set apart on the right, is entered with `i`) |
 | `w` | Soft-wrap on/off |
 | `←` / `→` | Scroll horizontally (wrap off) |
 | `f` | Fullscreen output (`Esc` to leave) |
