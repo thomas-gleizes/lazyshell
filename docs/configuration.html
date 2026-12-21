@@ -24,8 +24,8 @@
 <table>
 <tr><th>Key</th><th>Where</th><th>Description</th></tr>
 <tr><td><code>shell</code></td><td>root</td><td>Shell used to run commands. Default: <code>$SHELL</code>, else <code>/bin/sh</code>.</td></tr>
-<tr><td><code>env_file</code></td><td>root, session</td><td>A path or a list of paths to <code>.env</code> files. Later files override earlier ones; a missing file is ignored.</td></tr>
-<tr><td><code>groups</code></td><td>root</td><td>List of <code>- name: …</code> entries declaring session groups.</td></tr>
+<tr><td><code>env_file</code></td><td>root, group, session</td><td>A path or a list of paths to <code>.env</code> files. Later files override earlier ones; a missing file is ignored.</td></tr>
+<tr><td><code>groups</code></td><td>root</td><td>List of <code>- name: …</code> entries declaring session groups, each with an optional <code>env_file</code> and <code>env</code>.</td></tr>
 <tr><td><code>sessions</code></td><td>root</td><td>Required, at least one session. Names must be unique.</td></tr>
 <tr><td><code>name</code></td><td>session</td><td>Session name.</td></tr>
 <tr><td><code>command</code></td><td>session</td><td>Command to run.</td></tr>
@@ -34,7 +34,7 @@
 <tr><td><code>alias</code></td><td>session</td><td>Short handle for <code>name</code>, accepted by the CLI (<code>start</code>, <code>stop</code>, <code>restart</code>, <code>logs</code>, <code>env</code>). Unique, no whitespace, never equal to a <code>name</code>.</td></tr>
 <tr><td><code>group</code></td><td>session</td><td>Group the session belongs to, to start/stop/restart several at once.</td></tr>
 <tr><td><code>cwd</code></td><td>session</td><td>Working directory, relative to the folder of the config file.</td></tr>
-<tr><td><code>env</code></td><td>session</td><td>Inline variables.</td></tr>
+<tr><td><code>env</code></td><td>root, group, session</td><td>Inline variables.</td></tr>
 <tr><td><code>autostart</code></td><td>session</td><td>Start the session when the daemon starts. Default: <code>false</code>.</td></tr>
 <tr><td><code>type</code></td><td>session</td><td><code>service</code> (default, long-running) or <code>task</code> (runs to completion).</td></tr>
 <tr><td><code>depends_on</code></td><td>session</td><td>List of session names to start, and wait for, before this one.</td></tr>
@@ -44,8 +44,13 @@
 <h3>Full example</h3>
 <pre><code>shell: /bin/zsh
 env_file: .env
+env:
+  LOG_FORMAT: json
 groups:
   - name: backend
+    env_file: .env.backend
+    env:
+      DATABASE_HOST: localhost
   - name: frontend
 sessions:
   - name: db
@@ -64,7 +69,8 @@ sessions:
     cwd: ./web
     command: npm run dev</code></pre>
 <h3>Environment precedence</h3>
-<p>Lowest to highest: root <code>env_file</code> &lt; session <code>env_file</code> &lt; session <code>env</code>.
+<p>Lowest to highest: root <code>env_file</code> &lt; root <code>env</code> &lt; group <code>env_file</code> &lt; group <code>env</code> &lt; session <code>env_file</code> &lt; session <code>env</code>.
+Group variables apply to the sessions that name that group in <code>group</code>.
 Use <code>lazyshell env &lt;name&gt;</code> to print what a session actually receives.</p>
 <h3><code>.env</code> syntax</h3>
 <ul>

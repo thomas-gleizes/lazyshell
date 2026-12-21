@@ -24,6 +24,9 @@ pub struct Config {
     /// Fichiers d'env (`.env`) appliqués à toutes les sessions.
     #[serde(default)]
     pub env_file: EnvFiles,
+    /// Variables en ligne appliquées à toutes les sessions.
+    #[serde(default)]
+    pub env: HashMap<String, String>,
     /// Filtres de lignes nommés, utilisables par `logs --filter` et la TUI.
     #[serde(default)]
     pub filters: Vec<Filter>,
@@ -54,6 +57,12 @@ impl EnvFiles {
 #[derive(Debug, Deserialize)]
 pub struct GroupConfig {
     pub name: String,
+    /// Fichiers d'env des sessions du groupe ; surchargent ceux de la racine.
+    #[serde(default)]
+    pub env_file: EnvFiles,
+    /// Variables en ligne des sessions du groupe.
+    #[serde(default)]
+    pub env: HashMap<String, String>,
 }
 
 /// Nature d'une session : détermine ce qu'attendent les sessions qui en dépendent.
@@ -266,10 +275,10 @@ pub struct SessionConfig {
     pub group: Option<String>,
     pub cwd: Option<String>,
     pub command: String,
-    /// Fichiers d'env propres à la session ; surchargent ceux de la racine.
+    /// Fichiers d'env propres à la session ; surchargent la racine et le groupe.
     #[serde(default)]
     pub env_file: EnvFiles,
-    /// Variables en ligne : surchargent tous les fichiers d'env.
+    /// Variables en ligne : surchargent tout le reste.
     #[serde(default)]
     pub env: HashMap<String, String>,
     #[serde(default)]
@@ -373,19 +382,33 @@ impl Config {
             .map_or(input, |s| s.name.as_str())
     }
 
-    /// Fusionne dans `env` de chaque session : fichiers racine < fichiers de la session < `env` en ligne.
+    /// Fusionne dans `env` de chaque session, niveau après niveau : racine, puis groupe, puis
+    /// session ; à chaque niveau, les fichiers puis les variables en ligne.
     /// Les chemins relatifs partent du dossier de la config.
     fn resolve_env(&mut self, base: &Path) -> Result<()> {
-        let mut global = HashMap::new();
-        for path in self.env_file.paths() {
-            global.extend(crate::envfile::load(&base.join(path))?);
-        }
-        for session in &mut self.sessions {
-            let mut env = global.clone();
-            for path in session.env_file.paths() {
+        fn layer(
+            env: &mut HashMap<String, String>,
+            base: &Path,
+            files: &EnvFiles,
+            inline: &HashMap<String, String>,
+        ) -> Result<()> {
+            for path in files.paths() {
                 env.extend(crate::envfile::load(&base.join(path))?);
             }
-            env.extend(std::mem::take(&mut session.env));
+            env.extend(inline.clone());
+            Ok(())
+        }
+
+        let mut global = HashMap::new();
+        layer(&mut global, base, &self.env_file, &self.env)?;
+        for session in &mut self.sessions {
+            let mut env = global.clone();
+            for group in &self.groups {
+                if session.group.as_ref() == Some(&group.name) {
+                    layer(&mut env, base, &group.env_file, &group.env)?;
+                }
+            }
+            layer(&mut env, base, &session.env_file, &session.env)?;
             session.env = env;
         }
         Ok(())
@@ -903,13 +926,56 @@ mod schema_tests {
     }
 
     #[test]
+    fn env_layers_go_from_root_to_group_to_session() {
+        let dir = std::env::temp_dir().join(format!("lazyshell-env-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("root.env"), "A=root-file\nB=root-file").unwrap();
+        std::fs::write(dir.join("group.env"), "C=group-file\nD=group-file").unwrap();
+        std::fs::write(dir.join("session.env"), "E=session-file\nF=session-file").unwrap();
+        let mut config = parse(
+            r#"
+env_file: root.env
+env: {B: root, C: root}
+groups:
+  - name: back
+    env_file: group.env
+    env: {D: group, E: group}
+sessions:
+  - {name: api, command: x, group: back, env_file: session.env, env: {F: session}}
+  - {name: web, command: x}
+"#,
+        )
+        .unwrap();
+        config.resolve_env(&dir).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let api = &config.sessions[0].env;
+        for (key, value) in [
+            ("A", "root-file"),
+            ("B", "root"),
+            ("C", "group-file"),
+            ("D", "group"),
+            ("E", "session-file"),
+            ("F", "session"),
+        ] {
+            assert_eq!(api[key], value, "{key}");
+        }
+        let web = &config.sessions[1].env;
+        assert_eq!(web["C"], "root");
+        assert!(!web.contains_key("D"));
+    }
+
+    #[test]
     fn schema_example_with_every_key_is_accepted() {
         let config = parse(
             r#"
 shell: /bin/sh
 env_file: [.env, .env.local]
+env: {LOG: info}
 groups:
   - name: back
+    env_file: .env.back
+    env: {LOG: debug}
 filters:
   - name: errors
     include: ERROR

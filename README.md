@@ -75,8 +75,8 @@ daemon running it just prints a message and exits.
 | Key | Where | Description |
 |---|---|---|
 | `shell` | root | Shell used to run commands. Default: `$SHELL`, else `/bin/sh`. |
-| `env_file` | root, session | A path or a list of paths to `.env` files. Later files override earlier ones; a missing file is ignored. |
-| `groups` | root | List of `- name: …` entries declaring session groups. |
+| `env_file` | root, group, session | A path or a list of paths to `.env` files. Later files override earlier ones; a missing file is ignored. |
+| `groups` | root | List of `- name: …` entries declaring session groups, each with an optional `env_file` and `env`. |
 | `sessions` | root | Required, at least one session. Names must be unique. |
 | `name` | session | Session name. |
 | `command` | session | Command to run. |
@@ -85,14 +85,16 @@ daemon running it just prints a message and exits.
 | `alias` | session | Short handle for `name`, accepted by the CLI (`start`, `stop`, `restart`, `logs`, `env`). Unique, no whitespace, never equal to a `name`. |
 | `group` | session | Group the session belongs to, to start/stop/restart several at once. |
 | `cwd` | session | Working directory, relative to the folder of the config file. |
-| `env` | session | Inline variables. |
+| `env` | root, group, session | Inline variables. |
 | `autostart` | session | Start the session when the daemon starts. Default: `false`. |
 | `type` | session | `service` (default, long-running) or `task` (runs to completion). |
 | `depends_on` | session | List of session names to start, and wait for, before this one. |
 | `ready` | service | Readiness probe: `command`, plus an optional `timeout` (`30`, `30s`, `2m`; default `60s`). |
 | `restart` | session | Restart the process when it exits: `never` (default), `on-failure`, `always`, or a block of settings; see [Automatic restart](#automatic-restart). |
 
-Environment precedence, lowest to highest: root `env_file` < session `env_file` < session `env`.
+Environment precedence, lowest to highest: root `env_file` < root `env` < group `env_file` <
+group `env` < session `env_file` < session `env`. Group variables apply to the sessions that name
+that group in `group`.
 
 `.env` syntax: `KEY=value`, optional `export` prefix, `#` comments, double-quoted values (escapes
 `\n \t \" \\`) or single-quoted values (literal). No interpolation.

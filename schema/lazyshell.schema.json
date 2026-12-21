@@ -13,6 +13,10 @@
       "examples": ["/bin/sh", "/bin/bash", "/bin/zsh"]
     },
     "env_file": { "$ref": "#/definitions/env_file" },
+    "env": {
+      "$ref": "#/definitions/env",
+      "description": "Inline environment variables applied to every session."
+    },
     "groups": {
       "type": "array",
       "description": "Session groups, in display order. A group used only by a session is created implicitly.",
@@ -21,7 +25,12 @@
         "required": ["name"],
         "additionalProperties": false,
         "properties": {
-          "name": { "type": "string", "description": "Group name." }
+          "name": { "type": "string", "description": "Group name." },
+          "env_file": { "$ref": "#/definitions/env_file" },
+          "env": {
+            "$ref": "#/definitions/env",
+            "description": "Inline environment variables of the sessions of this group."
+          }
         }
       }
     },
@@ -60,6 +69,10 @@
         { "type": "string" },
         { "type": "array", "items": { "type": "string" } }
       ]
+    },
+    "env": {
+      "type": "object",
+      "additionalProperties": { "type": ["string", "number", "boolean"] }
     },
     "duration": {
       "description": "Seconds (`30`), seconds with a suffix (`30s`) or minutes (`2m`). Strictly positive.",
@@ -106,9 +119,8 @@
         },
         "env_file": { "$ref": "#/definitions/env_file" },
         "env": {
-          "type": "object",
-          "description": "Inline environment variables. They override every `env_file`.",
-          "additionalProperties": { "type": ["string", "number", "boolean"] }
+          "$ref": "#/definitions/env",
+          "description": "Inline environment variables. They override everything else."
         },
         "autostart": {
           "type": "boolean",
