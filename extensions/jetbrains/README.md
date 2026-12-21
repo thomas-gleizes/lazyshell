@@ -28,7 +28,7 @@ cd extensions/jetbrains
   and only connects while the tab is shown. The terminal of a session is **shared**: opening the tab resizes it to the
   tab, and the TUI sees that size too.
 - **Tabs** next to the list: *Output*, *Terminal*, *Details* (state, PID, uptime, CPU, memory, restarts, command, whether the config
-  changed since the run, and the listening ports as links that open `http://localhost:<port>`) and *Environment* (the
+  changed since the run, and the listening ports as links that open `http://localhost:<port>`) and *Environment* (each variable with the level that set it, `root`, `group` or `session`; the
   variables injected into the session; values of names that look secret — `TOKEN`, `PASSWORD`, `KEY`… — stay masked until
   you tick *Show secret values*). Environment is only read when you open the tab.
 - **Status bar**: `lazyshell: 5/8 running · 1 failed`, click to open the panel.

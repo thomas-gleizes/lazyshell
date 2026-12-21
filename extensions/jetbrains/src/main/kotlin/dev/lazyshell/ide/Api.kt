@@ -107,8 +107,11 @@ class Connection private constructor(
     }
 
     /** Variables injected into the session, secrets included: show them with care. */
-    fun env(session: String): List<Pair<String, String>> =
-        call("env", "session" to session).getAsJsonArray("vars").map { it.asJsonObject.let { v -> (v.str("name") ?: "") to (v.str("value") ?: "") } }
+    fun env(session: String): List<EnvVar> =
+        call("env", "session" to session).getAsJsonArray("vars").map {
+            val v = it.asJsonObject
+            EnvVar(v.str("name") ?: "", v.str("value") ?: "", v.str("source"))
+        }
 
     fun reload() {
         call("reload")
@@ -225,6 +228,9 @@ private fun JsonObject.long(name: String): Long? = get(name)?.takeUnless { it.is
 private fun JsonObject.obj(name: String): JsonObject? = get(name)?.takeUnless { it.isJsonNull }?.asJsonObject
 
 fun decodeOutput(message: JsonObject): ByteArray = Base64.getDecoder().decode(message.str("data") ?: "")
+
+/** A variable of a session; [source] is `root`, `group` or `session`, null with an older daemon. */
+data class EnvVar(val name: String, val value: String, val source: String? = null)
 
 /** What the list shows for a session; unknown states fall back to their `kind`. */
 data class Session(

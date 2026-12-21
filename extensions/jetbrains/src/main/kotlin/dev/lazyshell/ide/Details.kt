@@ -112,14 +112,18 @@ class DetailsPanel : JPanel(GridBagLayout()) {
 
 /** "Environment" tab: the variables injected into the session, secrets masked until asked. */
 class EnvPanel(private val onRefresh: () -> Unit) : JPanel(BorderLayout()) {
-    private val model = object : DefaultTableModel(arrayOf("Variable", "Value"), 0) {
+    private val model = object : DefaultTableModel(arrayOf("Source", "Variable", "Value"), 0) {
         override fun isCellEditable(row: Int, column: Int) = false
     }
     private val reveal = JCheckBox("Show secret values")
-    private var vars: List<Pair<String, String>> = emptyList()
+    private var vars: List<EnvVar> = emptyList()
 
     init {
-        add(JBTable(model).apply { setShowGrid(false); emptyText.text = "No variable" }.let { com.intellij.ui.components.JBScrollPane(it) }, BorderLayout.CENTER)
+        add(JBTable(model).apply {
+            setShowGrid(false)
+            emptyText.text = "No variable"
+            columnModel.getColumn(0).maxWidth = JBUI.scale(70)
+        }.let { com.intellij.ui.components.JBScrollPane(it) }, BorderLayout.CENTER)
         add(JPanel(FlowLayout(FlowLayout.LEFT)).apply {
             add(reveal)
             add(ActionLink("Refresh") { onRefresh() })
@@ -127,8 +131,8 @@ class EnvPanel(private val onRefresh: () -> Unit) : JPanel(BorderLayout()) {
         reveal.addActionListener { render() }
     }
 
-    fun show(next: List<Pair<String, String>>) {
-        vars = next.sortedBy { it.first }
+    fun show(next: List<EnvVar>) {
+        vars = next.sortedBy { it.name }
         render()
     }
 
@@ -136,6 +140,6 @@ class EnvPanel(private val onRefresh: () -> Unit) : JPanel(BorderLayout()) {
 
     private fun render() {
         model.rowCount = 0
-        vars.forEach { (name, value) -> model.addRow(arrayOf(name, Secrets.display(name, value, reveal.isSelected))) }
+        vars.forEach { (name, value, source) -> model.addRow(arrayOf(source ?: "", name, Secrets.display(name, value, reveal.isSelected))) }
     }
 }

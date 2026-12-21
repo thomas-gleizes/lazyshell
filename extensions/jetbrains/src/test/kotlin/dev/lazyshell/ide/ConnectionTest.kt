@@ -77,10 +77,10 @@ class ConnectionTest {
     @Test
     fun `reads the environment of a session`() {
         val socket = fakeDaemon(1) {
-            listOf("""{"type":"env","vars":[{"name":"PORT","value":"8080"},{"name":"TOKEN","value":"x"}]}""")
+            listOf("""{"type":"env","vars":[{"name":"PORT","value":"8080"},{"name":"TOKEN","value":"x","source":"group"}]}""")
         }
         Connection.open(socket).use { conn ->
-            assertEquals(listOf("PORT" to "8080", "TOKEN" to "x"), conn.env("api"))
+            assertEquals(listOf(EnvVar("PORT", "8080"), EnvVar("TOKEN", "x", "group")), conn.env("api"))
         }
     }
 
