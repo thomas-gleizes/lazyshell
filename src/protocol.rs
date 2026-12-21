@@ -12,14 +12,23 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::api;
+use crate::config::EnvSource;
 use crate::daemon::{Command, ReloadReport, SessionInfo};
 use crate::i18n;
 
-pub const VERSION: u32 = 14;
+pub const VERSION: u32 = 15;
 /// Début de toute connexion, avant le moindre message : sert à reconnaître un client
 /// lazyshell et à comparer les versions, quel que soit le codage des messages.
 const MAGIC: &[u8; 4] = b"LZSH";
 const MAX_FRAME: u32 = 16 * 1024 * 1024;
+
+/// Variable injectée dans une session, avec le niveau de la config qui l'a définie.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnvVar {
+    pub name: String,
+    pub value: String,
+    pub source: EnvSource,
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Request {
@@ -54,7 +63,7 @@ pub enum Request {
 pub enum Response {
     Infos(Vec<SessionInfo>),
     Reloaded(ReloadReport),
-    Env(Vec<(String, String)>),
+    Env(Vec<EnvVar>),
     Ok,
     Error(String),
     /// Réponse à `Subscribe` ; le premier `Output` qui suit est l'historique.

@@ -50,7 +50,8 @@ connection stays open. There is deliberately no `shutdown`.
     `cause.kind`: `not_started`, `exited` (`code`), `not_ready`, `blocked`, `changed`,
     `restarting` (`attempt`, `max`), `gave_up` (`restarts`).
 - `reloaded`: `added`, `removed`, `changed`, `restart` (name lists) and `limits` (bool).
-- `env`: `{"vars":[{"name":"…","value":"…"}]}`.
+- `env`: `{"vars":[{"name":"…","value":"…","source":"root"}]}`; `source` (`root`, `group` or `session`) is the
+  level of `lazyshell.yml` that set the value.
 - `filters`: `{"filters":[{"name":"errors","description":"include: ERROR"}]}`.
 
 ## Output stream

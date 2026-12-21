@@ -33,6 +33,26 @@ pub struct Config {
     pub sessions: Vec<SessionConfig>,
 }
 
+/// Niveau de la config qui a donné sa valeur à une variable : le dernier à l'écrire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EnvSource {
+    Root,
+    Group,
+    Session,
+}
+
+impl EnvSource {
+    /// Le mot de la config, identique dans toutes les langues.
+    pub fn label(self) -> &'static str {
+        match self {
+            EnvSource::Root => "root",
+            EnvSource::Group => "group",
+            EnvSource::Session => "session",
+        }
+    }
+}
+
 /// Un chemin ou une liste de chemins ; les suivants surchargent les précédents.
 /// Un fichier absent est ignoré.
 #[derive(Debug, Default, Deserialize)]
@@ -281,6 +301,9 @@ pub struct SessionConfig {
     /// Variables en ligne : surchargent tout le reste.
     #[serde(default)]
     pub env: HashMap<String, String>,
+    /// Origine de chaque variable de `env`, remplie à la résolution.
+    #[serde(skip)]
+    pub env_sources: HashMap<String, EnvSource>,
     #[serde(default)]
     pub autostart: bool,
     #[serde(default, rename = "type")]
@@ -386,30 +409,48 @@ impl Config {
     /// session ; à chaque niveau, les fichiers puis les variables en ligne.
     /// Les chemins relatifs partent du dossier de la config.
     fn resolve_env(&mut self, base: &Path) -> Result<()> {
+        type Env = HashMap<String, (String, EnvSource)>;
         fn layer(
-            env: &mut HashMap<String, String>,
+            env: &mut Env,
+            source: EnvSource,
             base: &Path,
             files: &EnvFiles,
             inline: &HashMap<String, String>,
         ) -> Result<()> {
+            let mut vars = HashMap::new();
             for path in files.paths() {
-                env.extend(crate::envfile::load(&base.join(path))?);
+                vars.extend(crate::envfile::load(&base.join(path))?);
             }
-            env.extend(inline.clone());
+            vars.extend(inline.clone());
+            env.extend(vars.into_iter().map(|(k, v)| (k, (v, source))));
             Ok(())
         }
 
-        let mut global = HashMap::new();
-        layer(&mut global, base, &self.env_file, &self.env)?;
+        let mut global = Env::new();
+        layer(
+            &mut global,
+            EnvSource::Root,
+            base,
+            &self.env_file,
+            &self.env,
+        )?;
         for session in &mut self.sessions {
             let mut env = global.clone();
             for group in &self.groups {
                 if session.group.as_ref() == Some(&group.name) {
-                    layer(&mut env, base, &group.env_file, &group.env)?;
+                    layer(
+                        &mut env,
+                        EnvSource::Group,
+                        base,
+                        &group.env_file,
+                        &group.env,
+                    )?;
                 }
             }
-            layer(&mut env, base, &session.env_file, &session.env)?;
-            session.env = env;
+            let (files, inline) = (&session.env_file, &session.env);
+            layer(&mut env, EnvSource::Session, base, files, inline)?;
+            session.env_sources = env.iter().map(|(k, v)| (k.clone(), v.1)).collect();
+            session.env = env.into_iter().map(|(k, v)| (k, v.0)).collect();
         }
         Ok(())
     }
@@ -949,16 +990,17 @@ sessions:
         config.resolve_env(&dir).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
 
-        let api = &config.sessions[0].env;
-        for (key, value) in [
-            ("A", "root-file"),
-            ("B", "root"),
-            ("C", "group-file"),
-            ("D", "group"),
-            ("E", "session-file"),
-            ("F", "session"),
+        let api = &config.sessions[0];
+        for (key, value, source) in [
+            ("A", "root-file", EnvSource::Root),
+            ("B", "root", EnvSource::Root),
+            ("C", "group-file", EnvSource::Group),
+            ("D", "group", EnvSource::Group),
+            ("E", "session-file", EnvSource::Session),
+            ("F", "session", EnvSource::Session),
         ] {
-            assert_eq!(api[key], value, "{key}");
+            assert_eq!(api.env[key], value, "{key}");
+            assert_eq!(api.env_sources[key], source, "{key}");
         }
         let web = &config.sessions[1].env;
         assert_eq!(web["C"], "root");

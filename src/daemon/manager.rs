@@ -10,6 +10,7 @@ use super::session::{Session, Status, Subscription, shutdown};
 use super::usage::Usage;
 use crate::config::Config;
 use crate::i18n;
+use crate::protocol::EnvVar;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Target {
@@ -333,7 +334,7 @@ impl Manager {
     }
 
     /// Variables injectées dans la session (celles de l'exécution en cours, sinon de la définition).
-    pub fn env(&self, name: &str) -> Result<Vec<(String, String)>> {
+    pub fn env(&self, name: &str) -> Result<Vec<EnvVar>> {
         Ok(self.find(name)?.env())
     }
 

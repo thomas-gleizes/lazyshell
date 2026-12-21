@@ -94,7 +94,7 @@ daemon running it just prints a message and exits.
 
 Environment precedence, lowest to highest: root `env_file` < root `env` < group `env_file` <
 group `env` < session `env_file` < session `env`. Group variables apply to the sessions that name
-that group in `group`.
+that group in `group`. The Env tab shows which of the three levels set each variable.
 
 `.env` syntax: `KEY=value`, optional `export` prefix, `#` comments, double-quoted values (escapes
 `\n \t \" \\`) or single-quoted values (literal). No interpolation.

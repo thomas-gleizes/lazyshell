@@ -10,6 +10,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use crate::daemon::{Command, ReloadReport, SessionInfo};
 use crate::i18n;
 use crate::paths;
+use crate::protocol::EnvVar;
 use crate::protocol::{
     Request, Response, VERSION, read_handshake, read_message, write_handshake, write_message,
 };
@@ -78,6 +79,11 @@ impl Client {
     }
 
     pub fn env(&mut self, session: &str) -> Result<Vec<(String, String)>> {
+        let vars = self.env_with_sources(session)?;
+        Ok(vars.into_iter().map(|v| (v.name, v.value)).collect())
+    }
+
+    pub fn env_with_sources(&mut self, session: &str) -> Result<Vec<EnvVar>> {
         match self.call(Request::Env {
             session: session.to_string(),
         })? {

@@ -18,8 +18,10 @@ use tui_term::widget::{Cell as _, PseudoTerminal};
 
 use crate::client::{Client, Stream, StreamEvent};
 use crate::config::Config;
+use crate::config::EnvSource;
 use crate::daemon::{Command, SessionInfo, State, Target};
 use crate::filter::{Filter, LineFilter};
+use crate::protocol::EnvVar;
 use crate::{i18n, keys, paths, search};
 
 /// Hauteur du panneau de la commande (cadre compris).
@@ -157,7 +159,7 @@ struct App {
     list_state: ListState,
     list_rows: Vec<Option<usize>>,
     /// Variables de la session sélectionnée (onglet Env) et défilement depuis le haut.
-    env: Vec<(String, String)>,
+    env: Vec<EnvVar>,
     env_scroll: usize,
     /// Soft-wrap de la sortie (`w`) ; désactivé, les lignes sont tronquées et défilent horizontalement.
     wrap: bool,
@@ -531,7 +533,7 @@ impl App {
             return;
         }
         let name = self.current().name.clone();
-        match self.control.env(&name) {
+        match self.control.env_with_sources(&name) {
             Ok(vars) => self.env = vars,
             Err(err) => {
                 self.env.clear();
@@ -1265,12 +1267,18 @@ impl App {
             self.env
                 .iter()
                 .skip(self.env_scroll)
-                .map(|(key, value)| {
+                .map(|var| {
+                    let color = match var.source {
+                        EnvSource::Root => Color::Magenta,
+                        EnvSource::Group => Color::Yellow,
+                        EnvSource::Session => Color::Green,
+                    };
                     Line::from(vec![
-                        Span::styled(key.clone(), Style::new().fg(Color::Cyan)),
+                        Span::styled(format!("{:<8}", var.source.label()), Style::new().fg(color)),
+                        Span::styled(var.name.clone(), Style::new().fg(Color::Cyan)),
                         Span::styled("=", Style::new().fg(Color::DarkGray)),
                         // Une valeur multiligne reste sur une seule ligne d'affichage.
-                        Span::raw(value.replace('\n', "\\n")),
+                        Span::raw(var.value.replace('\n', "\\n")),
                     ])
                 })
                 .collect()

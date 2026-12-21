@@ -335,7 +335,11 @@ fn serve_json(mut stream: UnixStream, manager: &Mutex<Manager>, config_file: &Pa
                 Ok(vars) => Res::Env {
                     vars: vars
                         .into_iter()
-                        .map(|(name, value)| api::EnvVar { name, value })
+                        .map(|var| api::EnvVar {
+                            name: var.name,
+                            value: var.value,
+                            source: var.source,
+                        })
                         .collect(),
                 },
                 Err(err) => Res::Error {

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -14,7 +14,8 @@ use super::limits;
 use super::probe::{self, Probe, Readiness};
 use super::schedule::{Cause, Wait};
 use super::usage::{Sampler, Usage};
-use crate::config::{Kind, ReadyConfig, RestartConfig, RestartPolicy, SessionConfig};
+use crate::config::{EnvSource, Kind, ReadyConfig, RestartConfig, RestartPolicy, SessionConfig};
+use crate::protocol::EnvVar;
 use crate::{i18n, plain};
 
 const DEFAULT_SIZE: (u16, u16) = (24, 80);
@@ -103,6 +104,7 @@ pub struct Run {
     sampler: Mutex<Sampler>,
     /// Définition avec laquelle ce processus a été lancé.
     spec: Spec,
+    env_sources: HashMap<String, EnvSource>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     /// Entrée du PTY : ce que les clients « terminal » tapent au clavier.
     writer: Mutex<Box<dyn Write + Send>>,
@@ -167,6 +169,8 @@ pub struct Session {
     /// Sonde `ready` de l'exécution en cours.
     probe: Option<Probe>,
     spec: Spec,
+    /// Origine des variables de `spec` ; hors de `Spec` : en changer ne change pas le lancement.
+    env_sources: HashMap<String, EnvSource>,
     /// La config a changé alors que la session tournait : elle utilise encore l'ancienne.
     pub outdated: bool,
     pub run: Option<Arc<Run>>,
@@ -201,6 +205,7 @@ impl Session {
             wait: None,
             probe: None,
             spec: Spec::new(config, base, shell),
+            env_sources: config.env_sources.clone(),
             outdated: false,
             run: None,
             size: DEFAULT_SIZE,
@@ -226,6 +231,7 @@ impl Session {
         let rewired = self.kind != config.kind || self.depends_on != config.depends_on;
         self.kind = config.kind;
         self.depends_on = config.depends_on.clone();
+        self.env_sources = config.env_sources.clone();
         let spec = Spec::new(config, base, shell);
         if spec == self.spec {
             return rewired;
@@ -475,6 +481,7 @@ impl Session {
             stop_requested: AtomicBool::new(false),
             sampler: Mutex::new(Sampler::new(pid, started_at)),
             spec: self.spec.clone(),
+            env_sources: self.env_sources.clone(),
             master: Mutex::new(pair.master),
             writer: Mutex::new(writer),
         });
@@ -626,12 +633,20 @@ impl Session {
     }
 
     /// Variables de l'exécution en cours (ou dernière), à défaut de la définition courante.
-    pub fn env(&self) -> Vec<(String, String)> {
-        let env = self
-            .run
-            .as_ref()
-            .map_or(&self.spec.env, |run| &run.spec.env);
-        env.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+    pub fn env(&self) -> Vec<EnvVar> {
+        let (env, sources) = match &self.run {
+            // Lancement différent de la définition : on montre ce que le processus a reçu.
+            Some(run) if run.spec != self.spec => (&run.spec.env, &run.env_sources),
+            _ => (&self.spec.env, &self.env_sources),
+        };
+        env.iter()
+            .map(|(name, value)| EnvVar {
+                name: name.clone(),
+                value: value.clone(),
+                // La résolution de la config donne une origine à chaque variable.
+                source: sources.get(name).copied().unwrap_or(EnvSource::Session),
+            })
+            .collect()
     }
 
     /// Commande de l'exécution en cours (ou dernière), à défaut de la définition courante.

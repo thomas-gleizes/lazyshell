@@ -18,6 +18,7 @@ use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::config::EnvSource;
 use crate::daemon::{Cause, SessionInfo, State, Target, Wait};
 use crate::i18n;
 
@@ -218,6 +219,8 @@ pub struct FilterDto {
 pub struct EnvVar {
     pub name: String,
     pub value: String,
+    /// `root`, `group` ou `session` : le niveau de la config qui l'a définie.
+    pub source: EnvSource,
 }
 
 #[derive(Debug, Clone, Serialize)]
