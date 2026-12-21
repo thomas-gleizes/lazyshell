@@ -33,6 +33,7 @@ class PanelTest : BasePlatformTestCase() {
         assertTrue(labels.toString(), "PID 4242" in labels)
         assertTrue(labels.toString(), "5.0 MiB" in labels)
         assertTrue(labels.toString(), "2m 5s" in labels)
+        assertTrue(labels.toString(), "up 2m 5s" in labels) // beside the tabs
     }
 
     fun testTheMessageShowsWhenThereIsNoDaemon() {
@@ -43,5 +44,32 @@ class PanelTest : BasePlatformTestCase() {
         UIUtil.dispatchAllInvocationEvents()
         val labels = UIUtil.findComponentsOfType(panel, JBLabel::class.java).map { it.text }
         assertTrue(labels.toString(), labels.any { it.contains("daemon is not running") })
+    }
+
+    private fun layoutAll(c: java.awt.Component) {
+        c.doLayout()
+        (c as? java.awt.Container)?.components?.forEach(::layoutAll)
+    }
+
+    fun testTheUptimeSitsAtTheRightOfTheTabStrip() {
+        val service = project.getService(LazyshellService::class.java)
+        val panel = LazyshellPanel(project)
+        Disposer.register(testRootDisposable, panel)
+        service.setStatusForTests(
+            Status.Connected(
+                Path.of("/x/lazyshell.yml"), Endpoint.Local(Path.of("/nowhere.sock")),
+                listOf(session("db", "infra", "running")),
+            ),
+        )
+        UIUtil.dispatchAllInvocationEvents()
+        panel.setSize(1000, 600)
+        layoutAll(panel)
+        val label = UIUtil.findComponentsOfType(panel, JBLabel::class.java).first { it.text == "up 2m 5s" }
+        val tabs = UIUtil.findComponentOfType(panel, com.intellij.ui.components.JBTabbedPane::class.java)!!
+        val labelBox = javax.swing.SwingUtilities.convertRectangle(label.parent, label.bounds, panel)
+        val tabsBox = javax.swing.SwingUtilities.convertRectangle(tabs.parent, tabs.bounds, panel)
+        assertTrue("tabs fill their area: $tabsBox", tabsBox.width > 500)
+        assertEquals("label ends where the tabs end", tabsBox.x + tabsBox.width, labelBox.x + labelBox.width)
+        assertTrue("label is in the top strip: $labelBox", labelBox.y - tabsBox.y < 40)
     }
 }

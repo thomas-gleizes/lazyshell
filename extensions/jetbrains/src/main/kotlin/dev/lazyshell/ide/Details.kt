@@ -22,6 +22,10 @@ object Format {
         else -> "$bytes B"
     }
 
+    /** "up 2m 5s" for a session that is running, nothing otherwise (the time of a past run means little). */
+    fun uptime(session: Session?): String =
+        session?.uptimeMs?.takeIf { session.isActive }?.let { "up ${duration(it)}" } ?: ""
+
     fun duration(ms: Long): String {
         val seconds = ms / 1000
         return when {

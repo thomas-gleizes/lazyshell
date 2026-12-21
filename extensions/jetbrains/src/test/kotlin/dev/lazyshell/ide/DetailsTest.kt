@@ -20,6 +20,15 @@ class DetailsTest {
     }
 
     @Test
+    fun `uptime shows only while the session runs`() {
+        val running = Session("a", null, "g", "running", "running", 1, false, 1, null, null, emptyList(), "x", null, uptimeMs = 125_000)
+        assertEquals("up 2m 5s", Format.uptime(running))
+        assertEquals("", Format.uptime(running.copy(stateKind = "exited", stateLabel = "exited (0)")))
+        assertEquals("", Format.uptime(running.copy(uptimeMs = null)))
+        assertEquals("", Format.uptime(null))
+    }
+
+    @Test
     fun `secrets are masked until revealed`() {
         for (name in listOf("DB_PASSWORD", "api_token", "AWS_SECRET_ACCESS_KEY", "JWT_PRIVATE_KEY", "Authorization")) {
             assertTrue(Secrets.looksSecret(name), name)

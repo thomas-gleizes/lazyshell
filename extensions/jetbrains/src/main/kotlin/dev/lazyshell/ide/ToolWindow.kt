@@ -83,6 +83,22 @@ class LazyshellPanel(private val project: Project) : JPanel(BorderLayout()), Dis
             followTerminal()
         }
     }
+
+    /** Right of the tab strip: how long the selected session has been running. */
+    private val uptime = JBLabel().apply {
+        foreground = UIUtil.getContextHelpForeground()
+        border = JBUI.Borders.empty(6, 0, 0, 10)
+        alignmentX = 1f
+        alignmentY = 0f
+        toolTipText = "Time since the current run started"
+    }
+    private val tabArea = JPanel().apply {
+        layout = javax.swing.OverlayLayout(this)
+        tabs.alignmentX = 1f
+        tabs.alignmentY = 0f
+        add(uptime) // first: drawn over the tab strip, which is empty on that side
+        add(tabs)
+    }
     private var envLoadedFor: String? = null
     private var sessions: List<Session> = emptyList()
 
@@ -100,7 +116,7 @@ class LazyshellPanel(private val project: Project) : JPanel(BorderLayout()), Dis
 
         val splitter = Splitter(false, 0.3f).apply {
             firstComponent = JBScrollPane(list)
-            secondComponent = tabs
+            secondComponent = tabArea
         }
         val empty = JPanel(BorderLayout()).apply {
             border = JBUI.Borders.empty(16)
@@ -277,6 +293,7 @@ class LazyshellPanel(private val project: Project) : JPanel(BorderLayout()), Dis
     private fun followSelection() {
         val session = selectedSession()
         details.update(session)
+        uptime.text = Format.uptime(session)
         if (tabs.selectedComponent === env) loadEnv()
         val endpoint = service.endpoint()
         if (session == null || endpoint == null) return follower.stop()
