@@ -1,0 +1,34 @@
+name: macOS
+
+# Tests sur un vrai Mac, à part de la CI : les runners macOS de GitHub sont souvent saturés
+# (job annulé après 15 min sans runner), et la release attend la CI. Un échec ici n'empêche
+# donc pas une release : il faut le surveiller.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Build et tests (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --locked
+      - name: Tests
+        run: cargo test --locked

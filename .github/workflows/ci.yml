@@ -25,20 +25,22 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2
       - name: Format
         run: cargo fmt --all -- --check
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
+      # Le code propre à macOS n'est pas compilé pour Linux : on le vérifie ici sans Mac.
+      - name: Clippy (macOS)
+        run: cargo clippy --all-targets --locked --target aarch64-apple-darwin -- -D warnings
 
   build:
     # lazyshell s'appuie sur des sockets Unix et des PTY : Linux et macOS seulement.
-    name: Build et tests (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
+    # Les tests macOS sont dans `macos.yml` : la release attend cette CI, et un runner Mac
+    # indisponible ne doit pas la bloquer.
+    name: Build et tests
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
