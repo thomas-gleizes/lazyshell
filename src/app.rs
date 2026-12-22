@@ -1129,10 +1129,14 @@ impl App {
             let (symbol, color, label) = status_display(session);
             // Colonnes de la liste hors cadre, symbole et état (séparés par deux espaces).
             let room = (area.width as usize).saturating_sub(2 + 2 + 2 + label.chars().count());
+            let name = Span::raw(list_label(session, room));
+            // L'état est calé à droite : le vide va entre le nom et lui.
+            let gap = " ".repeat(2 + room.saturating_sub(name.width()));
             items.push(ListItem::new(Line::from(vec![
                 Span::styled(format!("{symbol} "), Style::new().fg(color)),
-                Span::raw(list_label(session, room)),
-                Span::styled(format!("  {label}"), Style::new().fg(Color::DarkGray)),
+                name,
+                Span::raw(gap),
+                Span::styled(label, Style::new().fg(Color::DarkGray)),
             ])));
         }
         let list = List::new(items)
