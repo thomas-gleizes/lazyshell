@@ -1,5 +1,9 @@
 //! Mesures lues avec `libproc` (macOS), qui n'a pas de `/proc`.
 //!
+//! On appelle `libproc` par les déclarations de `libc`, sans le crate `libproc` : celui-ci
+//! génère ses bindings seulement quand la machine de build est un Mac, or les binaires
+//! macOS des releases sont compilés depuis Linux.
+//!
 //! macOS ne donne pas l'identifiant de session d'un autre processus. Or le PTY fait du shell
 //! le leader de sa session : son pid *est* l'identifiant de session. On retrouve donc les
 //! processus de la session en descendant l'arbre des parents depuis ce pid, et on y ajoute
@@ -8,17 +12,124 @@
 
 use std::collections::{HashMap, HashSet};
 
-use libproc::bsd_info::BSDInfo;
-use libproc::file_info::{ListFDs, ProcFDType, pidfdinfo};
-use libproc::net_info::{SocketFDInfo, SocketInfoKind, TcpSIState};
-use libproc::proc_pid::{listpidinfo, pidinfo};
-use libproc::processes::{ProcFilter, pids_by_type};
-use libproc::task_info::TaskInfo;
+use libc::{c_int, proc_bsdinfo, proc_fdinfo, proc_taskinfo};
 
 use super::{Process, Totals};
 
 /// Marge sur le nombre de descripteurs annoncé, qui peut bouger entre deux appels.
 const FD_SLACK: usize = 16;
+
+/// Marge sur le nombre de processus annoncé, pour la même raison.
+const PID_SLACK: usize = 64;
+
+// Constantes de `sys/proc_info.h` absentes de `libc`.
+const PROC_PIDFDSOCKETINFO: c_int = 3;
+const SOCKINFO_TCP: c_int = 2;
+const TSI_S_LISTEN: c_int = 1;
+
+/// `struct socket_fdinfo` de `sys/proc_info.h`, absente de `libc`. Seuls les champs lus sont
+/// nommés ; les autres sont du remplissage. À partir de `_insi_fport`, c'est la variante TCP
+/// de l'union `soi_proto` : ces champs n'ont de sens que si `soi_kind` vaut `SOCKINFO_TCP`.
+#[repr(C)]
+struct SocketFdInfo {
+    /// `pfi` (24 octets), puis `psi` jusqu'à `soi_kind`.
+    _head: [u64; 32],
+    soi_kind: c_int,
+    _rfu: u32,
+    _insi_fport: c_int,
+    insi_lport: c_int,
+    /// Fin de `tcpsi_ini`.
+    _ini: [u64; 9],
+    tcpsi_state: c_int,
+    /// Fin de l'union, dimensionnée par sa plus grande variante (sockets Unix).
+    _tail: [u32; 111],
+}
+
+// Le noyau refuse un tampon plus petit que sa structure, et un décalage faux donnerait des
+// ports faux : on fige ici la disposition de l'en-tête d'Apple.
+const _: () = {
+    assert!(size_of::<SocketFdInfo>() == 792);
+    assert!(std::mem::offset_of!(SocketFdInfo, soi_kind) == 256);
+    assert!(std::mem::offset_of!(SocketFdInfo, insi_lport) == 268);
+    assert!(std::mem::offset_of!(SocketFdInfo, tcpsi_state) == 344);
+};
+
+/// Tous les pid du système. `None` si la liste est illisible.
+fn all_pids() -> Option<Vec<u32>> {
+    // SAFETY: un tampon nul demande seulement le nombre de processus.
+    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    let count = usize::try_from(count).ok().filter(|&n| n > 0)?;
+    let mut pids = vec![0u32; count + PID_SLACK];
+    let size = size_of_val(&pids[..]) as c_int;
+    // SAFETY: `size` est la taille du tampon, en octets.
+    let written = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), size) };
+    let written = usize::try_from(written).ok().filter(|&n| n > 0)?;
+    pids.truncate(written);
+    Some(pids)
+}
+
+/// Lit une structure avec `proc_pidinfo`. `None` si le processus a disparu ou est illisible.
+///
+/// # Safety
+///
+/// `T` doit être la structure C que `flavor` fait remplir.
+unsafe fn pid_info<T>(pid: u32, flavor: c_int) -> Option<T> {
+    let mut info = std::mem::MaybeUninit::<T>::zeroed();
+    let size = size_of::<T>() as c_int;
+    // SAFETY: `size` est la taille du tampon ; le noyau n'écrit pas au-delà.
+    let written =
+        unsafe { libc::proc_pidinfo(pid as c_int, flavor, 0, info.as_mut_ptr().cast(), size) };
+    // SAFETY: structure C d'entiers, entièrement remplie par le noyau.
+    (written == size).then(|| unsafe { info.assume_init() })
+}
+
+fn bsd_info(pid: u32) -> Option<proc_bsdinfo> {
+    // SAFETY: `PROC_PIDTBSDINFO` remplit un `proc_bsdinfo`.
+    unsafe { pid_info(pid, libc::PROC_PIDTBSDINFO) }
+}
+
+fn task_info(pid: u32) -> Option<proc_taskinfo> {
+    // SAFETY: `PROC_PIDTASKINFO` remplit un `proc_taskinfo`.
+    unsafe { pid_info(pid, libc::PROC_PIDTASKINFO) }
+}
+
+/// Descripteurs ouverts par le processus, au plus `max`.
+fn open_fds(pid: u32, max: usize) -> Option<Vec<proc_fdinfo>> {
+    let empty = proc_fdinfo {
+        proc_fd: 0,
+        proc_fdtype: 0,
+    };
+    let mut fds = vec![empty; max];
+    let size = size_of_val(&fds[..]) as c_int;
+    let buffer = fds.as_mut_ptr().cast();
+    // SAFETY: `size` est la taille du tampon, en octets.
+    let written =
+        unsafe { libc::proc_pidinfo(pid as c_int, libc::PROC_PIDLISTFDS, 0, buffer, size) };
+    let written = usize::try_from(written).ok().filter(|&n| n > 0)?;
+    fds.truncate(written / size_of::<proc_fdinfo>());
+    Some(fds)
+}
+
+fn socket_info(pid: u32, fd: c_int) -> Option<SocketFdInfo> {
+    let mut info = std::mem::MaybeUninit::<SocketFdInfo>::zeroed();
+    let size = size_of::<SocketFdInfo>() as c_int;
+    let buffer = info.as_mut_ptr().cast();
+    // SAFETY: `size` est la taille du tampon ; le noyau n'écrit pas au-delà.
+    let written =
+        unsafe { libc::proc_pidfdinfo(pid as c_int, fd, PROC_PIDFDSOCKETINFO, buffer, size) };
+    // SAFETY: structure d'entiers, initialisée à zéro puis remplie par le noyau.
+    (written == size).then(|| unsafe { info.assume_init() })
+}
+
+/// Nom court du processus. `None` s'il n'existe plus.
+fn process_name(pid: u32) -> Option<String> {
+    let mut name = [0u8; 256];
+    let size = name.len() as u32;
+    // SAFETY: `size` est la taille du tampon.
+    let len = unsafe { libc::proc_name(pid as c_int, name.as_mut_ptr().cast(), size) };
+    let len = usize::try_from(len).ok().filter(|&n| n > 0)?;
+    Some(String::from_utf8_lossy(name.get(..len)?).into_owned())
+}
 
 /// Nanosecondes par unité de temps Mach. Les temps CPU de `proc_taskinfo` sont dans cette
 /// unité : elle vaut 1 sur Intel mais 125/3 sur Apple Silicon.
@@ -39,10 +150,10 @@ fn nanos_per_mach_tick() -> f64 {
 /// Processus de la session de `session_id` (le shell, ses descendants, son groupe).
 fn session_members(session_id: u32) -> Option<Vec<u32>> {
     let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
-    let mut infos: HashMap<u32, BSDInfo> = HashMap::new();
-    for pid in pids_by_type(ProcFilter::All).ok()? {
+    let mut infos: HashMap<u32, proc_bsdinfo> = HashMap::new();
+    for pid in all_pids()? {
         // Le processus peut disparaître entre la liste et la lecture : on l'ignore.
-        let Ok(info) = pidinfo::<BSDInfo>(pid as i32, 0) else {
+        let Some(info) = bsd_info(pid) else {
             continue;
         };
         children.entry(info.pbi_ppid).or_default().push(pid);
@@ -77,7 +188,7 @@ pub fn session_totals(session_id: u32) -> Option<Totals> {
     let mut rss_bytes: u64 = 0;
     let mut pids = Vec::new();
     for pid in members {
-        let Ok(task) = pidinfo::<TaskInfo>(pid as i32, 0) else {
+        let Some(task) = task_info(pid) else {
             continue;
         };
         mach_ticks += task.pti_total_user + task.pti_total_system;
@@ -96,11 +207,11 @@ const ZOMBIE: u32 = 5;
 
 /// Tous les processus lisibles par l'utilisateur ; vide si la liste est illisible.
 pub fn processes() -> Vec<Process> {
-    pids_by_type(ProcFilter::All)
+    all_pids()
         .unwrap_or_default()
         .into_iter()
         .filter_map(|pid| {
-            let info = pidinfo::<BSDInfo>(pid as i32, 0).ok()?;
+            let info = bsd_info(pid)?;
             if info.pbi_status == ZOMBIE {
                 return None;
             }
@@ -110,8 +221,7 @@ pub fn processes() -> Vec<Process> {
                 pid,
                 ppid: info.pbi_ppid,
                 sid: u32::try_from(sid).unwrap_or(info.pbi_pgid),
-                memory_bytes: pidinfo::<TaskInfo>(pid as i32, 0)
-                    .map_or(0, |task| task.pti_resident_size),
+                memory_bytes: task_info(pid).map_or(0, |task| task.pti_resident_size),
             })
         })
         .collect()
@@ -123,9 +233,9 @@ pub fn command_line(pid: u32) -> Vec<String> {
     if let Some(args) = process_args(pid) {
         return args;
     }
-    match libproc::proc_pid::name(pid as i32) {
-        Ok(name) => vec![format!("[{name}]")],
-        Err(_) => Vec::new(),
+    match process_name(pid) {
+        Some(name) => vec![format!("[{name}]")],
+        None => Vec::new(),
     }
 }
 
@@ -186,28 +296,22 @@ fn parse_args(raw: &[u8]) -> Option<Vec<String>> {
 pub fn listening_ports(pids: &[u32]) -> Vec<u16> {
     let mut ports = Vec::new();
     for &pid in pids {
-        let pid = pid as i32;
-        let Ok(info) = pidinfo::<BSDInfo>(pid, 0) else {
+        let Some(info) = bsd_info(pid) else {
             continue;
         };
-        let Ok(fds) = listpidinfo::<ListFDs>(pid, info.pbi_nfiles as usize + FD_SLACK) else {
+        let Some(fds) = open_fds(pid, info.pbi_nfiles as usize + FD_SLACK) else {
             continue;
         };
         for fd in fds {
-            if !matches!(ProcFDType::from(fd.proc_fdtype), ProcFDType::Socket) {
+            if fd.proc_fdtype != libc::PROX_FDTYPE_SOCKET as u32 {
                 continue;
             }
-            let Ok(socket) = pidfdinfo::<SocketFDInfo>(pid, fd.proc_fd) else {
+            let Some(socket) = socket_info(pid, fd.proc_fd) else {
                 continue;
             };
-            if socket.psi.soi_kind != SocketInfoKind::Tcp as i32 {
-                continue;
-            }
-            // SAFETY: `soi_kind` vaut `Tcp`, donc c'est la variante `pri_tcp` qui est active.
-            let tcp = unsafe { socket.psi.soi_proto.pri_tcp };
-            if tcp.tcpsi_state == TcpSIState::Listen as i32 {
+            if socket.soi_kind == SOCKINFO_TCP && socket.tcpsi_state == TSI_S_LISTEN {
                 // Le port est stocké en ordre réseau (big-endian) dans un entier de 32 bits.
-                ports.push(u16::from_be(tcp.tcpsi_ini.insi_lport as u16));
+                ports.push(u16::from_be(socket.insi_lport as u16));
             }
         }
     }
