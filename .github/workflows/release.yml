@@ -93,14 +93,8 @@ jobs:
        (needs.tag.result == 'success' && needs.tag.outputs.tag != ''))
     name: ${{ matrix.os }}_${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
-    # Une cible `optional` (macOS, runners souvent saturés) peut échouer ou
-    # expirer sans bloquer la release : `continue-on-error` fait compter le job
-    # comme réussi, et `publish` publie alors sans son archive. Le timeout évite
-    # qu'un job bloqué ne retienne la release jusqu'aux 6 h par défaut.
-    continue-on-error: ${{ matrix.optional == true }}
-    timeout-minutes: ${{ matrix.optional && 25 || 45 }}
+    timeout-minutes: 45
     strategy:
-      # Un échec optionnel ne doit pas annuler les cibles obligatoires.
       fail-fast: false
       matrix:
         include:
@@ -108,9 +102,11 @@ jobs:
           # quelle distribution sans dépendre de la version de la glibc.
           - { os: linux, arch: amd64, runner: ubuntu-latest, target: x86_64-unknown-linux-musl }
           - { os: linux, arch: arm64, runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
-          - { os: darwin, arch: arm64, runner: macos-latest, target: aarch64-apple-darwin, optional: true }
-          # Compilé de manière croisée sur un Mac arm64 : ne peut pas y être lancé.
-          - { os: darwin, arch: amd64, runner: macos-latest, target: x86_64-apple-darwin, cross: true, optional: true }
+          # macOS : compilé de manière croisée depuis Linux avec cargo-zigbuild, car les
+          # runners Mac de GitHub sont trop souvent indisponibles. Le binaire ne peut pas
+          # être lancé ici ; les tests sur Mac sont dans `macos.yml`.
+          - { os: darwin, arch: arm64, runner: ubuntu-latest, target: aarch64-apple-darwin, cross: true }
+          - { os: darwin, arch: amd64, runner: ubuntu-latest, target: x86_64-apple-darwin, cross: true }
     env:
       TARGET: ${{ matrix.target }}
       ARCHIVE: lazyshell_${{ matrix.os }}_${{ matrix.arch }}
@@ -139,6 +135,12 @@ jobs:
       - name: musl-tools
         if: matrix.os == 'linux'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
+      - name: cargo-zigbuild
+        if: matrix.cross
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install -q cargo-zigbuild==0.25.1 ziglang==0.17.1
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
@@ -160,7 +162,15 @@ jobs:
         run: cargo test --locked
 
       - name: Compilation (release)
+        if: ${{ !matrix.cross }}
         run: cargo build --release --locked --target "$TARGET"
+
+      - name: Compilation croisée (release)
+        if: matrix.cross
+        env:
+          # Version minimale de macOS ; sans elle, le binaire exigerait macOS 15.
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: cargo zigbuild --release --locked --target "$TARGET"
 
       - name: Vérifie le binaire
         if: ${{ !matrix.cross }}
