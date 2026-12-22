@@ -35,6 +35,9 @@ cargo install --path .
 lazyshell --help
 ```
 
+In a clone, `make` lists the common tasks of the repository (build, tests, lint, JetBrains plugin,
+docs, demo GIFs).
+
 ## Quick start
 
 Create a `lazyshell.yml` at the root of your project:
