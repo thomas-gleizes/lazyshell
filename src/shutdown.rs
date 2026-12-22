@@ -12,7 +12,7 @@ use anyhow::{Result, bail};
 
 use crate::client::Client;
 use crate::daemon::State;
-use crate::{KILL_WAIT, daemon, display_path, i18n, is_active, paths, ps, step};
+use crate::{KILL_WAIT, daemon, display_path, i18n, is_active, paths, progress, ps, step};
 
 /// Attente maximale des noms de sessions : un daemon figé ne doit pas bloquer l'arrêt des autres.
 const ASK_WAIT: Duration = Duration::from_secs(2);
@@ -120,11 +120,22 @@ fn stop(target: &Target) -> Vec<String> {
         .filter_map(|info| Some((info.name, info.pid?)))
         .collect();
 
+    let names = sessions.iter().map(|(name, _)| name.clone()).collect();
+    let block = progress::Block::print(names, "◌", i18n::stopping());
+    // Les sessions pas encore vues arrêtées, avec leur ligne dans le bloc.
+    let mut pending: Vec<(usize, u32)> = sessions.iter().map(|s| s.1).enumerate().collect();
+    let mut mark_stopped = || {
+        pending.retain(|&(index, pid)| {
+            let running = is_running(pid);
+            if !running {
+                block.set(index, "✔", i18n::stopped());
+            }
+            running
+        });
+    };
+
     // Arrêté entre-temps (`--auto-exit`) : ne pas signaler un PID peut-être déjà réattribué.
     if ps::daemon_pid(&target.socket) == Some(target.pid) {
-        for (name, _) in &sessions {
-            step("◌", name, i18n::stopping());
-        }
         // SAFETY: simple envoi de signal ; un processus disparu donne une erreur sans effet.
         unsafe {
             libc::kill(target.pid as libc::pid_t, libc::SIGTERM);
@@ -132,6 +143,7 @@ fn stop(target: &Target) -> Vec<String> {
         // Jamais de SIGKILL : les sessions d'un daemon tué ainsi resteraient orphelines.
         let deadline = Instant::now() + KILL_WAIT;
         while is_running(target.pid) {
+            mark_stopped();
             if Instant::now() >= deadline {
                 step("✖", "daemon", i18n::still_running());
                 return vec![format!("{config} (PID {})", target.pid)];
@@ -140,14 +152,12 @@ fn stop(target: &Target) -> Vec<String> {
         }
     }
 
+    mark_stopped();
     let mut remaining = Vec::new();
-    for (name, pid) in &sessions {
-        if is_running(*pid) {
-            step("✖", name, i18n::still_running());
-            remaining.push(i18n::labeled(&config, format!("{name} (PID {pid})")));
-        } else {
-            step("✔", name, i18n::stopped());
-        }
+    for (index, pid) in pending {
+        let name = &sessions[index].0;
+        block.set(index, "✖", i18n::still_running());
+        remaining.push(i18n::labeled(&config, format!("{name} (PID {pid})")));
     }
     step("✔", "daemon", i18n::daemon_stopped());
     remaining

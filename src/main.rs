@@ -12,6 +12,7 @@ mod keys;
 mod launcher;
 mod paths;
 mod plain;
+mod progress;
 mod protocol;
 mod ps;
 mod search;
@@ -305,7 +306,7 @@ fn print_help(name: Option<&str>) -> Result<()> {
 
 /// Une ligne d'étape façon `docker compose` : icône, nom aligné, état.
 fn step(icon: &str, name: &str, state: &str) {
-    println!(" {icon} {name:<20} {state}");
+    println!("{}", progress::line(icon, name, state));
 }
 
 fn state_icon(info: &SessionInfo) -> &'static str {
@@ -348,14 +349,15 @@ fn down(path: Option<PathBuf>) -> Result<()> {
     let file = config::Config::resolve_file(&path.unwrap_or_else(|| ".".into()))?;
     let mut client = Client::connect(&paths::socket_for(&file)?)?;
     println!("{}", i18n::down_header(&display_path(&file)));
-    let mut pending: Vec<String> = stop_order(client.list()?)
+    let names: Vec<String> = stop_order(client.list()?)
         .into_iter()
         .map(|info| info.name)
         .collect();
-    for name in &pending {
+    let block = progress::Block::print(names.clone(), "◌", i18n::stopping());
+    for name in &names {
         client.command(Command::Stop(Target::Session(name.clone())))?;
-        step("◌", name, i18n::stopping());
     }
+    let mut pending: Vec<(usize, String)> = names.into_iter().enumerate().collect();
     // `shutdown` attend déjà la fin des sessions, mais sans rien dire : on suit leur arrêt ici.
     let deadline = Instant::now() + KILL_WAIT;
     while !pending.is_empty() && Instant::now() < deadline {
@@ -365,10 +367,10 @@ fn down(path: Option<PathBuf>) -> Result<()> {
             .filter(is_active)
             .map(|info| info.name)
             .collect();
-        pending.retain(|name| {
+        pending.retain(|(index, name)| {
             let done = !active.contains(name);
             if done {
-                step("✔", name, i18n::stopped());
+                block.set(*index, "✔", i18n::stopped());
             }
             !done
         });
